@@ -165,12 +165,14 @@ namespace AutoWeighbridgeSystem.ViewModels
             // Lắng nghe tín hiệu khi Service ngầm lưu xong dữ liệu
             _automationService.DataChanged += OnBackgroundDataChanged;
 
-            _coordinator.Start(
-                getIsAutoMode: () => IsAutoMode,
-                getIsWeightLocked: () => IsWeightLocked,
-                getIsProcessingSave: () => _saveLock.CurrentCount == 0,
+            // Coordinator đã được khởi động từ App.xaml.cs với defaults.
+            // Chỉ cần cập nhật Func delegates để Coordinator dùng state thực tế từ UI.
+            _coordinator.UpdateStateDelegates(
+                getIsAutoMode:          () => IsAutoMode,
+                getIsWeightLocked:      () => IsWeightLocked,
+                getIsProcessingSave:    () => _saveLock.CurrentCount == 0,
                 getSelectedProductName: () => !string.IsNullOrEmpty(ProductName) ? ProductName : "Hàng hóa",
-                getIsOnePassMode: () => IsOnePassMode);
+                getIsOnePassMode:       () => IsOnePassMode);
 
             _ = LoadInitialDataAsync();
             _ = LoadRecentTicketsAsync();

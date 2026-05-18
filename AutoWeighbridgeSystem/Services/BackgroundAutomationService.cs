@@ -23,6 +23,8 @@ namespace AutoWeighbridgeSystem.Services
         private readonly AlarmService _alarmService;
         private readonly ViewTrackerService _viewTracker;
 
+        private readonly decimal _minWeightThreshold;
+
         /// <summary>Sự kiện báo cho các UI (Dashboard/Registration) biết cần làm mới danh sách dữ liệu. Có thể truyền thông báo hiển thị.</summary>
         public event Action<string>? DataChanged;
 
@@ -47,11 +49,19 @@ namespace AutoWeighbridgeSystem.Services
             _alarmService = alarmService;
             _viewTracker = viewTracker;
 
+            _minWeightThreshold = decimal.TryParse(
+                configuration["ScaleSettings:MinWeightThreshold"], out decimal mt) ? mt : 200;
+
             // 1. Đăng ký lắng nghe Cân tự động
             _coordinator.AutoSaveRequested += OnAutoSaveRequested;
 
             // 2. Đăng ký lắng nghe Đăng ký xe tự động (tại bàn)
             _rfidService.CardRead += OnRfidCardReadAtDesk;
+
+            // 3. Điều khiển Desk reader thức/ngủ theo trọng lượng — cần thiết để hoạt động từ mọi view.
+            //   BackgroundAutomationService là nơi duy nhất nên quản lý việc này vì nó luôn chạy từ App startup,
+            //   không phụ thuộc vào việc VehicleRegistrationViewModel hay DashboardViewModel đã được tạo chưa.
+            _scaleService.WeightChanged += OnScaleWeightChangedForDeskControl;
 
             Log.Information("[AUTOMATION] Background Automation Service đã khởi động.");
         }
@@ -116,9 +126,8 @@ namespace AutoWeighbridgeSystem.Services
                     {
                         decimal currentWeight = _scaleService.CurrentWeight;
                         bool isStable = _scaleService.IsScaleStable;
-                        decimal minThreshold = decimal.TryParse(_configuration["ScaleSettings:MinWeightThreshold"], out decimal mt) ? mt : 200;
 
-                        if (currentWeight >= minThreshold && isStable)
+                        if (currentWeight >= _minWeightThreshold && isStable)
                         {
                             Log.Information("[AUTOMATION] Cập nhật bì tự động cho xe: {Plate}, Cân nặng: {Weight}", 
                                 result.ExistingVehicle.LicensePlate, currentWeight);
@@ -148,10 +157,29 @@ namespace AutoWeighbridgeSystem.Services
             });
         }
 
+        // =========================================================================
+        // ĐIỀU KHIỂN DESK READER THỨC/NGỦ (AUTO MODE)
+        // =========================================================================
+
+        /// <summary>
+        /// Quản lý trạng thái phát sóng của Desk reader dựa trên trọng lượng cân.
+        /// Hoạt động từ mọi view vì BackgroundAutomationService luôn chạy từ startup.
+        /// </summary>
+        private void OnScaleWeightChangedForDeskControl(decimal weight, bool isStable)
+        {
+            bool isAutoMode = bool.TryParse(
+                _configuration["ScaleSettings:RegistrationDefaultAutoMode"], out bool ram) ? ram : true;
+            if (!isAutoMode) return;
+
+            bool vehicleOnScale = weight >= _minWeightThreshold;
+            _rfidService.SetDeskReaderActive(vehicleOnScale);
+        }
+
         public void Dispose()
         {
-            _coordinator.AutoSaveRequested -= OnAutoSaveRequested;
-            _rfidService.CardRead -= OnRfidCardReadAtDesk;
+            _coordinator.AutoSaveRequested        -= OnAutoSaveRequested;
+            _rfidService.CardRead                 -= OnRfidCardReadAtDesk;
+            _scaleService.WeightChanged           -= OnScaleWeightChangedForDeskControl;
             Log.Information("[AUTOMATION] Background Automation Service đã dừng.");
         }
     }

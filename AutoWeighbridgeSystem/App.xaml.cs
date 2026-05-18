@@ -85,7 +85,21 @@ namespace AutoWeighbridgeSystem
 
                 // KHỞI CHẠY DỊCH VỤ TỰ ĐỘNG HÓA NGẦM (Bất kể View nào)
                 ServiceProvider.GetRequiredService<BackgroundAutomationService>();
-                
+
+                // KHỞI CHẠY COORDINATOR VỚI DEFAULTS — đảm bảo ScaleIn/ScaleOut hoạt động từ mọi view
+                // DashboardViewModel sẽ gọi UpdateStateDelegates() sau để cung cấp state UI thực tế
+                var coordinator = ServiceProvider.GetRequiredService<DashboardEventCoordinator>();
+                var cfg = ServiceProvider.GetRequiredService<IConfiguration>();
+                bool defaultAutoMode   = bool.TryParse(cfg["ScaleSettings:DefaultToAutoMode"],    out bool dam) ? dam  : true;
+                bool defaultOnePass    = bool.TryParse(cfg["ScaleSettings:DefaultToOnePassMode"],  out bool dom) ? dom  : true;
+                string defaultProduct  = cfg["ScaleSettings:DefaultProductName"] ?? "Hàng hóa";
+                coordinator.Start(
+                    getIsAutoMode:          () => defaultAutoMode,
+                    getIsWeightLocked:      () => false,
+                    getIsProcessingSave:    () => false,
+                    getSelectedProductName: () => defaultProduct,
+                    getIsOnePassMode:       () => defaultOnePass);
+
                 // KHỞI CHẠY LẬP LỊCH ĐỒNG BỘ GOOGLE SHEETS
                 ServiceProvider.GetRequiredService<GoogleSheetsSyncWorker>().Start();
                 // =======================================================
@@ -194,6 +208,8 @@ namespace AutoWeighbridgeSystem
                 var config = provider.GetRequiredService<IConfiguration>();
                 var rfidService = new RfidMultiService();
 
+                string driverType = config["RfidSettings:DriverType"] ?? "SerialHf";
+
                 string inPort   = config["RfidSettings:ScaleIn:ComPort"];
                 string outPort  = config["RfidSettings:ScaleOut:ComPort"];
                 string deskPort = config["RfidSettings:Desk:ComPort"];
@@ -203,12 +219,11 @@ namespace AutoWeighbridgeSystem
                 int outBaud  = int.TryParse(config["RfidSettings:ScaleOut:BaudRate"], out int ob) ? ob  : 9600;
                 int deskBaud = int.TryParse(config["RfidSettings:Desk:BaudRate"],     out int db) ? db  : 9600;
 
-                if (!string.IsNullOrEmpty(deskPort) && deskPort != "None")
-                    rfidService.AddReader(ReaderRoles.Desk,     deskPort, deskBaud);
-                if (!string.IsNullOrEmpty(inPort) && inPort != "None")
-                    rfidService.AddReader(ReaderRoles.ScaleIn,  inPort,   inBaud);
-                if (!string.IsNullOrEmpty(outPort) && outPort != "None")
-                    rfidService.AddReader(ReaderRoles.ScaleOut, outPort,  outBaud);
+                Log.Information("[APP] Khởi tạo RFID với Driver='{Driver}', Desk={Desk}:{DBaud}, In={In}, Out={Out}",
+                    driverType, deskPort, deskBaud, inPort, outPort);
+
+                // Dùng ReinitializeReaders để đảm bảo DriverType luôn được áp dụng từ config
+                rfidService.ReinitializeReaders(inPort, inBaud, outPort, outBaud, deskPort, deskBaud, driverType);
 
                 return rfidService;
             });

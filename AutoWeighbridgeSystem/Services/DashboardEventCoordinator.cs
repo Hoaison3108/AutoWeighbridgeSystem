@@ -42,6 +42,9 @@ namespace AutoWeighbridgeSystem.Services
         private Func<string> _getSelectedProductName = () => "Hàng hóa";
         private Func<bool> _getIsOnePassMode = () => false;
 
+        /// <summary>Cờ đảm bảo chỉ subscribe hardware events một lần duy nhất.</summary>
+        private bool _started = false;
+
         /// <summary>Cờ: đã nhận được dữ liệu từ đầu cân lần đầu (port open ≠ thiết bị kết nối thật).</summary>
         private volatile bool _scaleDataReceived = false;
 
@@ -114,8 +117,13 @@ namespace AutoWeighbridgeSystem.Services
 
         /// <summary>
         /// Khởi động Coordinator: subscribe hardware events và watchdog.
-        /// ViewModel gọi hàm này trong constructor, truyền vào các Func để
-        /// Coordinator có thể đọc trạng thái hiện tại của ViewModel khi cần.
+        /// An toàn khi gọi nhiều lần: chỉ subscribe một lần duy nhất (được bảo vệ bởi _started).
+        /// Lần gọi sau chỉ cập nhật Func delegates, không subscribe lại.
+        /// <para>
+        /// App.xaml.cs gọi đầu tiên với defaults từ config để đảm bảo hoạt động từ mọi view.
+        /// DashboardViewModel gọi sau bằng UpdateStateDelegates() để cập nhật state thực tế.
+        /// </para>
+        /// </summary>
         public void Start(
             Func<bool> getIsAutoMode,
             Func<bool> getIsWeightLocked,
@@ -123,11 +131,15 @@ namespace AutoWeighbridgeSystem.Services
             Func<string> getSelectedProductName,
             Func<bool> getIsOnePassMode)
         {
-            _getIsAutoMode = getIsAutoMode;
-            _getIsWeightLocked = getIsWeightLocked;
-            _getIsProcessingSave = getIsProcessingSave;
+            // Cập nhật delegates (luôn được cập nhật, dù đã start hay chưa)
+            _getIsAutoMode          = getIsAutoMode;
+            _getIsWeightLocked      = getIsWeightLocked;
+            _getIsProcessingSave    = getIsProcessingSave;
             _getSelectedProductName = getSelectedProductName;
-            _getIsOnePassMode = getIsOnePassMode;
+            _getIsOnePassMode       = getIsOnePassMode;
+
+            if (_started) return; // Chỉ subscribe hardware events một lần
+            _started = true;
 
             _scaleService.WeightChanged          += OnScaleWeightChanged;
             _rfidService.CardRead                 += OnRfidCardRead;
@@ -152,12 +164,30 @@ namespace AutoWeighbridgeSystem.Services
                 Log.Information("[COORDINATOR] Đầu cân bị vô hiệu hóa, không khởi động Watchdog.");
             }
 
-            // Replay trạng thái ban đầu: hardware có thể đã mở port TRƯỚC khi
+            // Replay trạng thái ban đầu: hardware có thể đã mở port TRƯỜC khi
             // Coordinator kịp subscribe vào events → kiểm tra trực tiếp, không qua event chain
-            // (không dùng NotifyInitialStatus để tránh trigger toast "đã kết nối lại")
             RefreshInitialHardwareStatus();
 
             Log.Information("[COORDINATOR] Coordinator đã khởi động và lắng nghe phần cứng.");
+        }
+
+        /// <summary>
+        /// Cập nhật các Func delegates trạng thái từ ViewModel mà không subscribe lại events.
+        /// DashboardViewModel gọi method này thay vì Start() để cung cấp state thực tế từ UI.
+        /// </summary>
+        public void UpdateStateDelegates(
+            Func<bool> getIsAutoMode,
+            Func<bool> getIsWeightLocked,
+            Func<bool> getIsProcessingSave,
+            Func<string> getSelectedProductName,
+            Func<bool> getIsOnePassMode)
+        {
+            _getIsAutoMode          = getIsAutoMode;
+            _getIsWeightLocked      = getIsWeightLocked;
+            _getIsProcessingSave    = getIsProcessingSave;
+            _getSelectedProductName = getSelectedProductName;
+            _getIsOnePassMode       = getIsOnePassMode;
+            Log.Information("[COORDINATOR] State delegates đã được cập nhật từ DashboardViewModel.");
         }
 
         /// <summary>Yêu cầu bắt đầu đếm ngược pending timeout (cho xe đang chờ lên cân).</summary>

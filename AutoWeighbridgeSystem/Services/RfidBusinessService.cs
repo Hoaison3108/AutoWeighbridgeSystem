@@ -38,16 +38,20 @@ namespace AutoWeighbridgeSystem.Services
 
             try
             {
-                // 1. Dùng Regex lọc lấy số
-                var match = Regex.Match(rawCardId, @"\d+");
-                if (!match.Success)
+                // 1. Lọc lấy toàn bộ ký tự HEX hợp lệ (0-9 và A-F).
+                // Hỗ trợ cả 2 loại đầu đọc:
+                //   - HF Serial (SerialHfReaderDriver): trả chuỗi số thuần "0001234567"
+                //   - UHF Hopeland SDK: trả EPC hex "0001DDD9014000000000" hoặc ngắn "0001"
+                string cleanId = Regex.Replace(rawCardId, @"[^0-9A-Fa-f]", "").ToUpperInvariant();
+
+                if (string.IsNullOrEmpty(cleanId))
                 {
                     result.IsSuccess    = false;
-                    result.ErrorMessage = $"Không tìm thấy số trong chuỗi thô: {rawCardId}";
+                    result.ErrorMessage = $"Không tìm thấy ký tự hợp lệ trong chuỗi thô: {rawCardId}";
                     return result;
                 }
 
-                result.CleanCardId = match.Value;
+                result.CleanCardId = cleanId;
 
                 // 2. Tra cứu Database xem thẻ đã gán cho xe nào chưa
                 using var db = _dbContextFactory.CreateDbContext();

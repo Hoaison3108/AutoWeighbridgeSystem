@@ -63,12 +63,11 @@ namespace AutoWeighbridgeSystem.ViewModels
             if (!decimal.TryParse(configuration["ScaleSettings:MinWeightThreshold"], out _minWeightThreshold)) _minWeightThreshold = 200;
             IsAutoMode = bool.TryParse(configuration["ScaleSettings:RegistrationDefaultAutoMode"], out bool ram) ? ram : true;
 
-            _rfidService.CardRead              += OnCardReadAtDesk;
-            _rfidService.ReaderReconnected     += OnReaderReconnected;
-
-            // Lắng nghe chu kỳ Ngủ/Thức của bàn cân để điều khiển Desk trong Auto Mode.
-            // Trong Manual Mode, handler này sẽ được bỏ qua (Desk luôn thức).
-            _rfidService.AutoReadersStateChanged += OnAutoReadersStateChanged;
+            _rfidService.CardRead          += OnCardReadAtDesk;
+            _rfidService.ReaderReconnected += OnReaderReconnected;
+            // Lưu ý: Điều khiển Desk reader thức/ngủ trong Auto Mode
+            // do BackgroundAutomationService đảm nhận (luôn chạy từ App startup).
+            // VehicleRegistrationViewModel chỉ cần xử lý override cho Manual Mode.
             
             RegisteredVehiclesView = System.Windows.Data.CollectionViewSource.GetDefaultView(RegisteredVehicles);
             RegisteredVehiclesView.Filter = v =>
@@ -101,19 +100,6 @@ namespace AutoWeighbridgeSystem.ViewModels
             _rfidService.SetDeskReaderActive(shouldBeActive);
         }
 
-        /// <summary>
-        /// Gọi khi bàn cân bật/tắt chu kỳ phát sóng RFID (xe lên/xuống cân).
-        /// Trong Auto Mode: Desk đi theo chu kỳ bàn cân (để tài xế tự quẹt thẻ).
-        /// Trong Manual Mode: Bỏ qua — Desk luôn thức, không phụ thuộc bàn cân.
-        /// </summary>
-        private void OnAutoReadersStateChanged(bool isActive)
-        {
-            if (!IsAutoMode) return; // Manual Mode: không can thiệp vào trạng thái Desk
-
-            Log.Debug("[REGISTRATION] Auto Mode — Desk theo cân: {State}", isActive ? "BẬT SÓNG" : "NGỦ");
-            _rfidService.SetDeskReaderActive(isActive);
-        }
-
         private void OnBackgroundDataChanged(string message) => _ = LoadDataAsync();
 
         partial void OnSearchTextChanged(string value) => RegisteredVehiclesView.Refresh();
@@ -142,16 +128,16 @@ namespace AutoWeighbridgeSystem.ViewModels
         {
             if (value)
             {
-                // Auto Mode ON: Desk ngủ, đợi bàn cân kích hoạt (weight > 200kg)
                 SyncTareWeightToAll = true;
-                _rfidService.SetDeskReaderActive(false);
-                Log.Information("[REGISTRATION] Chuyển sang Auto Mode — Desk NGỦ, chờ xe lên cân.");
+                // Auto Mode: BackgroundAutomationService tự điều khiển Desk theo cân nặng.
+                // Không cần làm gì ở đây.
+                Log.Information("[REGISTRATION] Auto Mode ON — Desk do BackgroundAutomationService điều khiển.");
             }
             else
             {
-                // Manual Mode: Desk luôn thức, không phụ thuộc bàn cân
+                // Manual Mode: override, force Desk luôn thức bất kể cân nặng.
                 _rfidService.SetDeskReaderActive(true);
-                Log.Information("[REGISTRATION] Chuyển sang Manual Mode — Desk luôn THỨC.");
+                Log.Information("[REGISTRATION] Manual Mode ON — Desk luôn THỨC.");
             }
         }
 
@@ -307,10 +293,9 @@ namespace AutoWeighbridgeSystem.ViewModels
         public void Dispose()
         {
             _rfidService.SetDeskReaderActive(false);
-            _rfidService.AutoReadersStateChanged -= OnAutoReadersStateChanged;
-            _rfidService.ReaderReconnected       -= OnReaderReconnected;
-            _rfidService.CardRead                -= OnCardReadAtDesk;
-            _automationService.DataChanged       -= OnBackgroundDataChanged;
+            _rfidService.ReaderReconnected -= OnReaderReconnected;
+            _rfidService.CardRead          -= OnCardReadAtDesk;
+            _automationService.DataChanged -= OnBackgroundDataChanged;
         }
     }
 }
