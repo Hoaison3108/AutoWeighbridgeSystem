@@ -50,7 +50,7 @@ namespace AutoWeighbridgeSystem.Services.RfidDrivers
         public event Action? Disconnected;
 
         /// <inheritdoc/>
-        public void Open(string comPort, int baudRate)
+        public void Open(string comPort, int baudRate, int readerAddress = 1)
         {
             SafeClose();
 

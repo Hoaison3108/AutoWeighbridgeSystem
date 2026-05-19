@@ -104,26 +104,29 @@ namespace AutoWeighbridgeSystem.ViewModels
         [ObservableProperty] private string? _signalLightStopBits;
         [ObservableProperty] private int _signalLightDuration;
 
-        // RFID Settings - Scale In (5 thông số)
+        // RFID Settings - Scale In (6 thông số)
         [ObservableProperty] private string? _rfidInPort;
         [ObservableProperty] private int _rfidInBaudRate;
         [ObservableProperty] private int _rfidInDataBits;
         [ObservableProperty] private string? _rfidInParity;
         [ObservableProperty] private string? _rfidInStopBits;
+        [ObservableProperty] private int _rfidInAddress;
 
-        // RFID Settings - Scale Out (5 thông số)
+        // RFID Settings - Scale Out (6 thông số)
         [ObservableProperty] private string? _rfidOutPort;
         [ObservableProperty] private int _rfidOutBaudRate;
         [ObservableProperty] private int _rfidOutDataBits;
         [ObservableProperty] private string? _rfidOutParity;
         [ObservableProperty] private string? _rfidOutStopBits;
+        [ObservableProperty] private int _rfidOutAddress;
 
-        // RFID Settings - Desk (5 thông số)
+        // RFID Settings - Desk (6 thông số)
         [ObservableProperty] private string? _rfidDeskPort;
         [ObservableProperty] private int _rfidDeskBaudRate;
         [ObservableProperty] private int _rfidDeskDataBits;
         [ObservableProperty] private string? _rfidDeskParity;
         [ObservableProperty] private string? _rfidDeskStopBits;
+        [ObservableProperty] private int _rfidDeskAddress;
 
         // RFID Driver Type
         [ObservableProperty] private string? _rfidDriverType;
@@ -230,6 +233,7 @@ namespace AutoWeighbridgeSystem.ViewModels
                 RfidInDataBits = int.TryParse(_configuration["RfidSettings:ScaleIn:DataBits"],  out int rid) ? rid : 8;
                 RfidInParity   = _configuration["RfidSettings:ScaleIn:Parity"]   ?? "None";
                 RfidInStopBits = _configuration["RfidSettings:ScaleIn:StopBits"] ?? "One";
+                RfidInAddress  = int.TryParse(_configuration["RfidSettings:ScaleIn:ReaderAddress"], out int ria) ? ria : 1;
 
                 // RFID Scale Out
                 RfidOutPort     = _configuration["RfidSettings:ScaleOut:ComPort"];
@@ -237,6 +241,7 @@ namespace AutoWeighbridgeSystem.ViewModels
                 RfidOutDataBits = int.TryParse(_configuration["RfidSettings:ScaleOut:DataBits"], out int rod) ? rod : 8;
                 RfidOutParity   = _configuration["RfidSettings:ScaleOut:Parity"]   ?? "None";
                 RfidOutStopBits = _configuration["RfidSettings:ScaleOut:StopBits"] ?? "One";
+                RfidOutAddress  = int.TryParse(_configuration["RfidSettings:ScaleOut:ReaderAddress"], out int roa) ? roa : 1;
 
                 // RFID Desk
                 RfidDeskPort     = _configuration["RfidSettings:Desk:ComPort"];
@@ -244,6 +249,7 @@ namespace AutoWeighbridgeSystem.ViewModels
                 RfidDeskDataBits = int.TryParse(_configuration["RfidSettings:Desk:DataBits"],  out int rdd2) ? rdd2 : 8;
                 RfidDeskParity   = _configuration["RfidSettings:Desk:Parity"]   ?? "None";
                 RfidDeskStopBits = _configuration["RfidSettings:Desk:StopBits"] ?? "One";
+                RfidDeskAddress  = int.TryParse(_configuration["RfidSettings:Desk:ReaderAddress"], out int rda) ? rda : 1;
 
                 // RFID Driver Type
                 RfidDriverType = _configuration["RfidSettings:DriverType"] ?? "SerialHf";
@@ -349,27 +355,30 @@ namespace AutoWeighbridgeSystem.ViewModels
 
                 if (rfid["ScaleIn"] == null)  rfid["ScaleIn"]  = new JsonObject();
                 var rfidIn = (JsonObject)rfid["ScaleIn"]!;
-                rfidIn["ComPort"]  = RfidInPort;
-                rfidIn["BaudRate"] = RfidInBaudRate;
-                rfidIn["DataBits"] = RfidInDataBits;
-                rfidIn["Parity"]   = RfidInParity;
-                rfidIn["StopBits"] = RfidInStopBits;
+                rfidIn["ComPort"]       = RfidInPort;
+                rfidIn["BaudRate"]      = RfidInBaudRate;
+                rfidIn["DataBits"]      = RfidInDataBits;
+                rfidIn["Parity"]        = RfidInParity;
+                rfidIn["StopBits"]      = RfidInStopBits;
+                rfidIn["ReaderAddress"] = RfidInAddress;
 
                 if (rfid["ScaleOut"] == null) rfid["ScaleOut"] = new JsonObject();
                 var rfidOut = (JsonObject)rfid["ScaleOut"]!;
-                rfidOut["ComPort"]  = RfidOutPort;
-                rfidOut["BaudRate"] = RfidOutBaudRate;
-                rfidOut["DataBits"] = RfidOutDataBits;
-                rfidOut["Parity"]   = RfidOutParity;
-                rfidOut["StopBits"] = RfidOutStopBits;
+                rfidOut["ComPort"]       = RfidOutPort;
+                rfidOut["BaudRate"]      = RfidOutBaudRate;
+                rfidOut["DataBits"]      = RfidOutDataBits;
+                rfidOut["Parity"]        = RfidOutParity;
+                rfidOut["StopBits"]      = RfidOutStopBits;
+                rfidOut["ReaderAddress"] = RfidOutAddress;
 
                 if (rfid["Desk"] == null) rfid["Desk"] = new JsonObject();
                 var rfidDesk = (JsonObject)rfid["Desk"]!;
-                rfidDesk["ComPort"]  = RfidDeskPort;
-                rfidDesk["BaudRate"] = RfidDeskBaudRate;
-                rfidDesk["DataBits"] = RfidDeskDataBits;
-                rfidDesk["Parity"]   = RfidDeskParity;
-                rfidDesk["StopBits"] = RfidDeskStopBits;
+                rfidDesk["ComPort"]       = RfidDeskPort;
+                rfidDesk["BaudRate"]      = RfidDeskBaudRate;
+                rfidDesk["DataBits"]      = RfidDeskDataBits;
+                rfidDesk["Parity"]        = RfidDeskParity;
+                rfidDesk["StopBits"]      = RfidDeskStopBits;
+                rfidDesk["ReaderAddress"] = RfidDeskAddress;
 
                 rfid["DriverType"] = RfidDriverType;
 
@@ -466,9 +475,9 @@ namespace AutoWeighbridgeSystem.ViewModels
                 try
                 {
                     _rfidService.ReinitializeReaders(
-                        RfidInPort,   RfidInBaudRate,
-                        RfidOutPort,  RfidOutBaudRate,
-                        RfidDeskPort, RfidDeskBaudRate,
+                        RfidInPort,   RfidInBaudRate,   RfidInAddress,
+                        RfidOutPort,  RfidOutBaudRate,  RfidOutAddress,
+                        RfidDeskPort, RfidDeskBaudRate, RfidDeskAddress,
                         RfidDriverType ?? "SerialHf");
                     rfidOk = true;
                 }

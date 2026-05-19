@@ -252,6 +252,10 @@
                                                         <TextBox Text="{Binding RfidInStopBits}"/>
                                                     </StackPanel>
                                                 </UniformGrid>
+                                                <StackPanel Margin="2,8,2,2">
+                                                    <TextBlock Text="📡 Địa chỉ RS485 (Reader Address):" Style="{StaticResource LabelStyle}" Foreground="#FF9800"/>
+                                                    <TextBox Text="{Binding RfidInAddress}" ToolTip="Địa chỉ đầu đọc trên bus RS485. Mặc định: 1. Xem trong phần mềm hãng (Hopeland Demo → ConnID hiển thị dạng 1:COMx:115200)."/>
+                                                </StackPanel>
                                             </StackPanel>
                                         </GroupBox>
 
@@ -281,6 +285,10 @@
                                                         <TextBox Text="{Binding RfidOutStopBits}"/>
                                                     </StackPanel>
                                                 </UniformGrid>
+                                                <StackPanel Margin="2,8,2,2">
+                                                    <TextBlock Text="📡 Địa chỉ RS485 (Reader Address):" Style="{StaticResource LabelStyle}" Foreground="#FF9800"/>
+                                                    <TextBox Text="{Binding RfidOutAddress}" ToolTip="Địa chỉ đầu đọc trên bus RS485. Mặc định: 1."/>
+                                                </StackPanel>
                                             </StackPanel>
                                         </GroupBox>
 
@@ -310,6 +318,10 @@
                                                         <TextBox Text="{Binding RfidDeskStopBits}"/>
                                                     </StackPanel>
                                                 </UniformGrid>
+                                                <StackPanel Margin="2,8,2,2">
+                                                    <TextBlock Text="📡 Địa chỉ RS485 (Reader Address):" Style="{StaticResource LabelStyle}" Foreground="#FF9800"/>
+                                                    <TextBox Text="{Binding RfidDeskAddress}" ToolTip="Địa chỉ đầu đọc trên bus RS485. Mặc định: 1."/>
+                                                </StackPanel>
                                             </StackPanel>
                                         </GroupBox>
                                     </WrapPanel>

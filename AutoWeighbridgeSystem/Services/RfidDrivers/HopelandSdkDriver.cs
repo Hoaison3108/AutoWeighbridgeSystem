@@ -21,7 +21,7 @@ namespace AutoWeighbridgeSystem.Services.RfidDrivers
     /// để chỉ phát <see cref="CardDetected"/> một lần mỗi <c>3000ms</c> cho cùng EPC.
     /// </para>
     /// </summary>
-    public sealed class HopelandSdkDriver : IRfidReaderDriver, IAsynchronousMessage
+    public sealed class HopelandSdkDriver : IRfidReaderDriver, IAsynchronousMessage, IAsynBarCodeMessage
     {
         // =========================================================================
         // CONFIG
@@ -61,19 +61,29 @@ namespace AutoWeighbridgeSystem.Services.RfidDrivers
 
         /// <inheritdoc/>
         /// <remarks>
-        /// <paramref name="comPort"/> phải là tên COM đơn giản (ví dụ: "COM4").
-        /// Driver tự ghép thành format "COM4:baudRate" theo yêu cầu của SDK.
+        /// <paramref name="comPort"/> phải là tên COM đơn giản (ví dụ: "COM7").
+        /// <paramref name="readerAddress"/> là địa chỉ đầu đọc trên bus RS485 (cấu hình trong appsettings.json, mặc định: 1).
+        /// Driver ưu tiên RS485 (<c>Create485Conn</c>). Nếu thất bại, fallback về RS232 (<c>CreateSerialConn</c>).
         /// </remarks>
-        public void Open(string comPort, int baudRate)
+        public void Open(string comPort, int baudRate, int readerAddress = 1)
         {
-            // SDK nhận connParam dạng "COM4:115200"
-            string connParam = $"{comPort}:{baudRate}";
+            bool isConnected = false;
+            string connParam = "";
 
-            // this (HopelandSdkDriver) triển khai IAsynchronousMessage — SDK sẽ gọi OutPutTags trên instance này
-            bool isConnected = RFIDReader.CreateSerialConn(connParam, this);
+            // Thử kết nối RS485 với địa chỉ đầu đọc được cấu hình
+            connParam = $"{readerAddress}:{comPort}:{baudRate}";
+            Log.Information("[RFID-Hopeland] Thử kết nối RS485 (Địa chỉ: {Addr}, Cổng: {Port}, BaudRate: {Baud})", readerAddress, comPort, baudRate);
+            isConnected = RFIDReader.Create485Conn(connParam, this, this);
 
             if (!isConnected)
-                throw new InvalidOperationException($"[RFID-Hopeland] Không thể kết nối tới {connParam}. Kiểm tra COM port và thiết bị.");
+            {
+                Log.Warning("[RFID-Hopeland] Kết nối RS485 thất bại. Thử fallback về Serial/RS232 chuẩn...");
+                connParam = $"{comPort}:{baudRate}";
+                isConnected = RFIDReader.CreateSerialConn(connParam, this);
+            }
+
+            if (!isConnected)
+                throw new InvalidOperationException($"[RFID-Hopeland] Không thể kết nối tới {comPort} tại BaudRate {baudRate}. Kiểm tra kết nối vật lý và cổng COM.");
 
             if (!RFIDReader.CheckConnect(connParam))
             {
@@ -135,6 +145,12 @@ namespace AutoWeighbridgeSystem.Services.RfidDrivers
         /// </summary>
         public void OutPutTags(Tag_Model tag_Model)
         {
+            if (tag_Model != null)
+            {
+                Log.Information("[RFID-Hopeland] Callback OutPutTags: Result=0x{Result:X2}, EPC='{EPC}', RSSI={RSSI}, isReading={IsReading}",
+                    tag_Model.Result, tag_Model.EPC, tag_Model.RSSI, _isReading);
+            }
+
             if (!_isReading) return;
 
             // Bỏ qua nếu tag lỗi hoặc EPC rỗng
@@ -144,12 +160,14 @@ namespace AutoWeighbridgeSystem.Services.RfidDrivers
             string epc = tag_Model.EPC.Replace(" ", "").ToUpperInvariant();
             if (string.IsNullOrEmpty(epc)) return;
 
-            // Deduplication: bỏ qua nếu EPC này vừa được xử lý trong EpcCooldownMs
-            DateTime now = DateTime.Now;
+            // Chống dội thẻ (Deduplication) ở tầng driver
+            DateTime now = DateTime.UtcNow;
             if (_epcCooldown.TryGetValue(epc, out DateTime lastTime))
             {
                 if ((now - lastTime).TotalMilliseconds < EpcCooldownMs)
-                    return;
+                {
+                    return; // Vẫn trong thời gian cooldown cho thẻ này -> Bỏ qua
+                }
             }
             _epcCooldown[epc] = now;
 
@@ -162,6 +180,9 @@ namespace AutoWeighbridgeSystem.Services.RfidDrivers
 
         /// <summary>SDK gọi khi có sự kiện GPI (không dùng trong hệ thống này).</summary>
         public void GPIControlMsg(GPI_Model gpi_model) { }
+
+        /// <summary>SDK gọi khi quét được mã vạch (không dùng trong hệ thống này).</summary>
+        public void OutPutBarCode(string barcode) { }
 
         /// <summary>SDK gọi để ghi debug message (forward sang Serilog Debug).</summary>
         public void WriteDebugMsg(string msg)
@@ -183,8 +204,17 @@ namespace AutoWeighbridgeSystem.Services.RfidDrivers
             Disconnected?.Invoke();
         }
 
-        /// <summary>SDK gọi cho các sự kiện upload chung (không dùng trong hệ thống này).</summary>
-        public void EventUpload(RFIDReaderAPI.Models.CallBackEnum callBackType, object param) { }
+        /// <summary>SDK gọi cho các sự kiện upload chung.</summary>
+        public void EventUpload(RFIDReaderAPI.Models.CallBackEnum callBackType, object param)
+        {
+            Log.Information("[RFID-Hopeland] Callback EventUpload: Type={Type}, ParamType={ParamType}",
+                callBackType, param?.GetType().FullName);
+
+            if (callBackType == RFIDReaderAPI.Models.CallBackEnum.Tag && param is Tag_Model tagModel)
+            {
+                OutPutTags(tagModel);
+            }
+        }
 
         // =========================================================================
         // CLEANUP

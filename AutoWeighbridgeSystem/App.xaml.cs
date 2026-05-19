@@ -219,11 +219,16 @@ namespace AutoWeighbridgeSystem
                 int outBaud  = int.TryParse(config["RfidSettings:ScaleOut:BaudRate"], out int ob) ? ob  : 9600;
                 int deskBaud = int.TryParse(config["RfidSettings:Desk:BaudRate"],     out int db) ? db  : 9600;
 
-                Log.Information("[APP] Khởi tạo RFID với Driver='{Driver}', Desk={Desk}:{DBaud}, In={In}, Out={Out}",
-                    driverType, deskPort, deskBaud, inPort, outPort);
+                // Địa chỉ đầu đọc RS485 (chỉ dùng với HopelandSdk, mặc định = 1)
+                int inAddr   = int.TryParse(config["RfidSettings:ScaleIn:ReaderAddress"],  out int ia) ? ia  : 1;
+                int outAddr  = int.TryParse(config["RfidSettings:ScaleOut:ReaderAddress"], out int oa) ? oa  : 1;
+                int deskAddr = int.TryParse(config["RfidSettings:Desk:ReaderAddress"],     out int da) ? da  : 1;
+
+                Log.Information("[APP] Khởi tạo RFID với Driver='{Driver}', Desk={Desk}:{DBaud}(Addr:{DA}), In={In}(Addr:{IA}), Out={Out}(Addr:{OA})",
+                    driverType, deskPort, deskBaud, deskAddr, inPort, inAddr, outPort, outAddr);
 
                 // Dùng ReinitializeReaders để đảm bảo DriverType luôn được áp dụng từ config
-                rfidService.ReinitializeReaders(inPort, inBaud, outPort, outBaud, deskPort, deskBaud, driverType);
+                rfidService.ReinitializeReaders(inPort, inBaud, inAddr, outPort, outBaud, outAddr, deskPort, deskBaud, deskAddr, driverType);
 
                 return rfidService;
             });

@@ -33,16 +33,18 @@ namespace AutoWeighbridgeSystem.Services
             public string RoleName { get; }
             public string ComPort { get; }
             public int BaudRate { get; }
+            public int ReaderAddress { get; }
 
             public IRfidReaderDriver? Driver { get; set; }
             public volatile bool IsReconnecting;
             public CancellationTokenSource ReconnectCts = new();
 
-            public RfidReaderEntry(string roleName, string comPort, int baudRate)
+            public RfidReaderEntry(string roleName, string comPort, int baudRate, int readerAddress = 1)
             {
                 RoleName = roleName;
                 ComPort = comPort;
                 BaudRate = baudRate;
+                ReaderAddress = readerAddress;
             }
         }
 
@@ -119,7 +121,7 @@ namespace AutoWeighbridgeSystem.Services
         /// <summary>
         /// Thêm và khởi động một đầu đọc mới với driver hiện tại.
         /// </summary>
-        public void AddReader(string roleName, string comPort, int baudRate)
+        public void AddReader(string roleName, string comPort, int baudRate, int readerAddress = 1)
         {
             if (string.IsNullOrWhiteSpace(comPort) || comPort == "None")
             {
@@ -127,7 +129,7 @@ namespace AutoWeighbridgeSystem.Services
                 return;
             }
 
-            var entry = new RfidReaderEntry(roleName, comPort, baudRate);
+            var entry = new RfidReaderEntry(roleName, comPort, baudRate, readerAddress);
             lock (_readers) { _readers.Add(entry); }
 
             // Mở driver trong background — không block UI/Startup
@@ -157,18 +159,18 @@ namespace AutoWeighbridgeSystem.Services
         /// </para>
         /// </summary>
         public void ReinitializeReaders(
-            string? inPort, int inBaud,
-            string? outPort, int outBaud,
-            string? deskPort, int deskBaud,
+            string? inPort, int inBaud, int inAddr,
+            string? outPort, int outBaud, int outAddr,
+            string? deskPort, int deskBaud, int deskAddr,
             string driverType = "SerialHf")
         {
             Log.Information("[RFID] Reinitialize với driver '{Type}'...", driverType);
             _driverType = driverType;
             CloseAll();
 
-            if (!string.IsNullOrEmpty(deskPort) && deskPort != "None") AddReader(Models.ReaderRoles.Desk, deskPort, deskBaud);
-            if (!string.IsNullOrEmpty(inPort) && inPort != "None") AddReader(Models.ReaderRoles.ScaleIn, inPort, inBaud);
-            if (!string.IsNullOrEmpty(outPort) && outPort != "None") AddReader(Models.ReaderRoles.ScaleOut, outPort, outBaud);
+            if (!string.IsNullOrEmpty(deskPort) && deskPort != "None") AddReader(Models.ReaderRoles.Desk, deskPort, deskBaud, deskAddr);
+            if (!string.IsNullOrEmpty(inPort)   && inPort   != "None") AddReader(Models.ReaderRoles.ScaleIn,  inPort,   inBaud,  inAddr);
+            if (!string.IsNullOrEmpty(outPort)  && outPort  != "None") AddReader(Models.ReaderRoles.ScaleOut, outPort,  outBaud, outAddr);
 
             Log.Information("[RFID] Hoàn tất — {Count} đầu đọc ({Type}).", _readers.Count, driverType);
         }
@@ -189,12 +191,12 @@ namespace AutoWeighbridgeSystem.Services
                 driver.CardDetected += cardId => CardRead?.Invoke(entry.RoleName, cardId);
                 driver.Disconnected += () => HandleDriverDisconnect(entry);
 
-                driver.Open(entry.ComPort, entry.BaudRate);
+                driver.Open(entry.ComPort, entry.BaudRate, entry.ReaderAddress);
                 entry.Driver = driver;
 
                 // Áp dụng trạng thái thức/ngủ tương ứng với từng loại đầu đọc
-                bool shouldResume = (entry.RoleName == Models.ReaderRoles.Desk) 
-                    ? _isDeskReaderRequestedActive 
+                bool shouldResume = (entry.RoleName == Models.ReaderRoles.Desk)
+                    ? _isDeskReaderRequestedActive
                     : IsAutoReadersActive;
 
                 if (shouldResume)
@@ -202,8 +204,8 @@ namespace AutoWeighbridgeSystem.Services
                 else
                     driver.PauseReading();
 
-                Log.Information("[RFID] ✅ [{Role}] Driver '{Type}' tại {Port} đã sẵn sàng.",
-                    entry.RoleName, _driverType, entry.ComPort);
+                Log.Information("[RFID] ✅ [{Role}] Driver '{Type}' tại {Port} (Addr:{Addr}) đã sẵn sàng.",
+                    entry.RoleName, _driverType, entry.ComPort, entry.ReaderAddress);
                 ReaderReconnected?.Invoke(entry.RoleName);
             }
             catch (Exception ex)

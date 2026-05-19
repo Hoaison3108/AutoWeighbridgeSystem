@@ -16,10 +16,11 @@ namespace AutoWeighbridgeSystem.Services.RfidDrivers
         /// <summary>
         /// Mở kết nối với thiết bị đầu đọc.
         /// </summary>
-        /// <param name="comPort">Cổng COM (ví dụ: "COM4"). Với Hopeland SDK format là "COM4:115200".</param>
+        /// <param name="comPort">Cổng COM (ví dụ: "COM7").</param>
         /// <param name="baudRate">Tốc độ truyền (bps).</param>
+        /// <param name="readerAddress">Địa chỉ đầu đọc trên bus RS485 (mặc định: 1). Chỉ dùng với HopelandSdk.</param>
         /// <exception cref="Exception">Ném exception nếu mở cổng thất bại.</exception>
-        void Open(string comPort, int baudRate);
+        void Open(string comPort, int baudRate, int readerAddress = 1);
 
         /// <summary>Đóng kết nối và giải phóng tài nguyên một cách an toàn.</summary>
         void Close();

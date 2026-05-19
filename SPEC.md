@@ -1,6 +1,6 @@
 # AutoWeighbridgeSystem — Đặc Tả Hệ Thống
 
-> **Phiên bản:** 1.x | **Cập nhật:** 2026-05-18  
+> **Phiên bản:** 1.x | **Cập nhật:** 2026-05-19
 > **Công ty:** Khoáng Sản Rạng Đông | **Nền tảng:** WPF .NET 8 / x86
 
 > [!IMPORTANT]
@@ -52,7 +52,7 @@ AutoWeighbridgeSystem/
 | `ScaleSettings` | Protocol, ComPort, BaudRate, DataBits, Parity, StopBits, MinWeightThreshold (200kg), StabilityDelta (50kg), BufferSize (10), RfidCooldownSeconds (3), QueueTimeoutSeconds (45), HardwareWatchdogSeconds (300), DefaultToAutoMode, DefaultToOnePassMode, RegistrationDefaultAutoMode |
 | `RelaySettings` | ComPort, BaudRate, DataBits, Parity, StopBits, AlarmDurationMs (1500) |
 | `SignalLightSettings` | ComPort, BaudRate, DataBits, Parity, StopBits, LightDurationMs (2000) |
-| `RfidSettings` | DriverType (SerialHf/HopelandSdk), ScaleIn/ScaleOut/Desk (ComPort, BaudRate...) |
+| `RfidSettings` | DriverType (SerialHf/HopelandSdk), ScaleIn/ScaleOut/Desk (ComPort, BaudRate, ReaderAddress — địa chỉ RS485, mặc định 1) |
 | `GoogleSheets` | CredentialsFilePath, SpreadsheetId, SheetName, EnableAutoSync |
 
 ---
@@ -259,6 +259,8 @@ Chạy ngầm 24/7 bất kể View nào đang hiển thị:
 
 **SaveSystemConfigAsync:** ghi appsettings.json (atomic: .tmp → rename), tự động đồng bộ về project source trong Debug, sau đó ReinitializeHardwareAsync (Scale + RFID không cần restart app)
 
+**RFID Properties:** `RfidInPort/BaudRate/DataBits/Parity/StopBits/Address`, `RfidOutPort/.../Address`, `RfidDeskPort/.../Address`, `RfidDriverType` — mỗi đầu đọc có thêm trường `Address` (địa chỉ RS485, mặc định 1) được lưu vào và đọc từ `appsettings.json`.
+
 ### WeighingHistoryViewModel (Singleton)
 - Lọc theo date range + SearchText (biển số / khách hàng)
 - Pagination: 50 records/page, LoadMoreAsync
@@ -413,10 +415,10 @@ ScaleProtocolFactory: Create(protocolName) → trả đúng implementation
 
 | Driver | Phần cứng | Giao tiếp |
 |---|---|---|
-| SerialHfReaderDriver | Đầu đọc HF 13.56MHz serial | SerialPort, parse frame ASCII |
-| HopelandSdkDriver | Đầu đọc UHF Hopeland | RFIDReaderAPI.dll native x86. Tối ưu hóa quét trực tiếp cổng Ăng-ten vật lý duy nhất (eAntennaNo._1) chuyên biệt cho dòng đầu đọc tích hợp Hopeland S130L giúp triệt tiêu trễ chuyển mạch RF ảo. Hoạt động tối ưu ở BaudRate 115200. |
+| SerialHfReaderDriver | Đầu đọc HF 13.56MHz serial | SerialPort, parse frame ASCII. Tham số `readerAddress` được nhận nhưng bỏ qua. |
+| HopelandSdkDriver | Đầu đọc UHF Hopeland (S130L, 1 anten, RS485) | RFIDReaderAPI.dll native x86. Kết nối ưu tiên RS485 (`Create485Conn` với param `ReaderAddress:COM:Baud`). Nếu RS485 thất bại, fallback về RS232 (`CreateSerialConn`). Địa chỉ RS485 mặc định = 1, cấu hình qua `appsettings.json → RfidSettings:ScaleIn:ReaderAddress`. Xử lý callback sự kiện qua cả `OutPutTags` và `EventUpload` (implement `IAsynchronousMessage` + `IAsynBarCodeMessage`). Quét Ăng-ten vật lý duy nhất `eAntennaNo._1`. Hoạt động ở BaudRate 115200. |
 
-IRfidReaderDriver: Open(port, baud), Close(), Dispose(), ResumeReading(), PauseReading(), CardDetected event, Disconnected event
+IRfidReaderDriver: `Open(port, baud, readerAddress=1)`, `Close()`, `Dispose()`, `ResumeReading()`, `PauseReading()`, `CardDetected` event, `Disconnected` event
 
 ---
 
@@ -459,6 +461,7 @@ IRfidReaderDriver: Open(port, baud), Close(), Dispose(), ResumeReading(), PauseR
 
 - **Đầu cân:** Vishay VT220, COM4, 2400 baud, 7 data bits, Even parity, 1 stop bit
 - **Camera:** Hikvision, RTSP `rtsp://admin:***@192.168.22.189:554/Streaming/Channels/101`
+- **RFID đầu đọc UHF:** Hopeland S130L, **COM7** (USB-to-RS485 Waveshare), 115200 baud, **ReaderAddress = 1** (cấu hình khớp với ConnID `1:COM7:115200` trong phần mềm hãng Hopeland Demo)
 - **MinWeightThreshold:** 200 kg
 - **StabilityDelta:** 50 kg
 - **RfidCooldown:** 3 giây
