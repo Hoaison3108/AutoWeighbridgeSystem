@@ -188,6 +188,9 @@ namespace AutoWeighbridgeSystem.Services
             _getSelectedProductName = getSelectedProductName;
             _getIsOnePassMode       = getIsOnePassMode;
             Log.Information("[COORDINATOR] State delegates đã được cập nhật từ DashboardViewModel.");
+
+            // Cập nhật lại trạng thái kết nối phần cứng lên giao diện ngay khi UI subscribe
+            RefreshInitialHardwareStatus();
         }
 
         /// <summary>Yêu cầu bắt đầu đếm ngược pending timeout (cho xe đang chờ lên cân).</summary>
@@ -394,6 +397,18 @@ namespace AutoWeighbridgeSystem.Services
         // =========================================================================
 
         /// <summary>
+        /// Yêu cầu làm mới trạng thái hiển thị của phần cứng và đèn UHF trên UI thread.
+        /// Được DashboardViewModel gọi ngay sau khi khởi động và đăng ký lắng nghe sự kiện.
+        /// </summary>
+        public void RequestHardwareStatusRefresh()
+        {
+            Application.Current?.Dispatcher?.InvokeAsync(() =>
+            {
+                RefreshInitialHardwareStatus();
+            });
+        }
+
+        /// <summary>
         /// Đọc trạng thái thực của hardware ngay sau khi Subscribe events (giải quyết race condition
         /// khởi động). Chỉ set dot màu — không trigger toast hay camera message.
         /// </summary>
@@ -404,13 +419,14 @@ namespace AutoWeighbridgeSystem.Services
             HardwareConnectionStatus scaleStatus;
             if (_scaleService.IsDisabled)
                 scaleStatus = HardwareConnectionStatus.Disabled;
+            else if (_scaleDataReceived)
+                scaleStatus = HardwareConnectionStatus.Online;
             else
                 scaleStatus = _scaleService.IsConnected ? HardwareConnectionStatus.Connecting : HardwareConnectionStatus.Offline;
 
             HardwareStatusChanged?.Invoke("Scale", scaleStatus);
 
-            // RFID: 'Connecting' (vàng) cho các reader có port đang mở
-            // → sẽ chuyển 'Online' (xanh) chỉ khi đọc được thẻ (OnRfidCardRead)
+            // RFID: 'Online' (xanh) cho các reader có port đang mở sẵn sàng quét
             var connectedRoles = _rfidService.ConnectedReaderRoles;
             
             foreach (var role in new[] { ReaderRoles.ScaleIn, ReaderRoles.ScaleOut, ReaderRoles.Desk })
@@ -425,11 +441,14 @@ namespace AutoWeighbridgeSystem.Services
                 else
                 {
                     status = connectedRoles.Contains(role)
-                        ? HardwareConnectionStatus.Connecting  // port mở, chờ card
-                        : HardwareConnectionStatus.Offline;    // port không mở
+                        ? HardwareConnectionStatus.Online     // Đã kết nối thành công, sẵn sàng hoạt động (Green)
+                        : HardwareConnectionStatus.Offline;    // Port không mở / Không kết nối được (Red)
                 }
                 HardwareStatusChanged?.Invoke(role, status);
             }
+
+            // Đồng bộ trạng thái phát sóng UHF thực tế của các anten tự động (Blink/Tắt)
+            RfidScanningStateChanged?.Invoke(_rfidService.IsAutoReadersActive);
         }
 
 

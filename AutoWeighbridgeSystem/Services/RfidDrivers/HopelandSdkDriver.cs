@@ -97,6 +97,7 @@ namespace AutoWeighbridgeSystem.Services.RfidDrivers
         {
             if (_isReading || string.IsNullOrEmpty(_connId)) return;
 
+            // S130L là đầu đọc tích hợp chỉ có 1 ăng-ten vật lý ở cổng số 1
             int result = RFIDReader._Tag6C.GetEPC(_connId, eAntennaNo._1, eReadType.Inventory);
             if (result != 0)
             {

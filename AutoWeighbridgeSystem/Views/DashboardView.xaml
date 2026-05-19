@@ -148,9 +148,10 @@
                         BorderBrush="#2A2A2A" BorderThickness="1" Margin="0,0,16,0"
                         ToolTip="Trạng thái phát sóng dò tìm thẻ của các Anten UHF">
                     <StackPanel VerticalAlignment="Center">
-                        <Ellipse Width="10" Height="10" HorizontalAlignment="Center" Fill="#444">
+                        <Ellipse Width="10" Height="10" HorizontalAlignment="Center">
                             <Ellipse.Style>
                                 <Style TargetType="Ellipse">
+                                    <Setter Property="Fill" Value="#444"/>
                                     <Style.Triggers>
                                         <DataTrigger Binding="{Binding IsRfidScanning}" Value="True">
                                             <Setter Property="Fill" Value="#00E676"/>

@@ -174,6 +174,9 @@ namespace AutoWeighbridgeSystem.ViewModels
                 getSelectedProductName: () => !string.IsNullOrEmpty(ProductName) ? ProductName : "Hàng hóa",
                 getIsOnePassMode:       () => IsOnePassMode);
 
+            // Làm mới hiển thị trạng thái phần cứng và đèn UHF trên UI ngay khi vừa load xong
+            _coordinator.RequestHardwareStatusRefresh();
+
             _ = LoadInitialDataAsync();
             _ = LoadRecentTicketsAsync();
             _alarmService.Initialize();
@@ -255,9 +258,51 @@ namespace AutoWeighbridgeSystem.ViewModels
             });
         }
 
+        private DateTime _lastRfidScanningStart = DateTime.MinValue;
+        private System.Threading.Timer? _rfidScanningDelayTimer;
+
+        partial void OnIsRfidScanningChanged(bool value)
+        {
+            Log.Information("[UHF-DEBUG] Property IsRfidScanning thực tế trên VM đã đổi thành: {Value}", value);
+        }
+
         private void OnRfidScanningStateChanged(bool isScanning)
         {
-            IsRfidScanning = isScanning;
+            Log.Information("[UHF-DEBUG] Nhận sự kiện OnRfidScanningStateChanged từ Coordinator: {IsScanning}", isScanning);
+            if (isScanning)
+            {
+                _lastRfidScanningStart = DateTime.Now;
+                _rfidScanningDelayTimer?.Dispose();
+                _rfidScanningDelayTimer = null;
+                IsRfidScanning = true;
+                Log.Information("[UHF-DEBUG] BẬT ĐÈN UHF (IsRfidScanning = true)");
+            }
+            else
+            {
+                var elapsedMs = (DateTime.Now - _lastRfidScanningStart).TotalMilliseconds;
+                const double minDurationMs = 1500; // Giữ đèn sáng tối thiểu 1.5 giây để mắt người kịp nhìn thấy
+
+                Log.Information("[UHF-DEBUG] Yêu cầu TẮT ĐÈN UHF. Thời gian anten đã phát sóng: {ElapsedMs:F1}ms", elapsedMs);
+                if (elapsedMs < minDurationMs)
+                {
+                    var delayMs = (int)(minDurationMs - elapsedMs);
+                    Log.Information("[UHF-DEBUG] Sóng tắt quá nhanh ({Elapsed:F1}ms < 1500ms) -> Kích hoạt Timer hoãn tắt thêm {DelayMs}ms", elapsedMs, delayMs);
+                    _rfidScanningDelayTimer?.Dispose();
+                    _rfidScanningDelayTimer = new System.Threading.Timer(_ =>
+                    {
+                        Application.Current?.Dispatcher?.InvokeAsync(() =>
+                        {
+                            Log.Information("[UHF-DEBUG] Timer kết thúc hoãn 1.5s -> Thực hiện TẮT ĐÈN UHF");
+                            IsRfidScanning = false;
+                        });
+                    }, null, delayMs, System.Threading.Timeout.Infinite);
+                }
+                else
+                {
+                    Log.Information("[UHF-DEBUG] Đã phát sóng đủ {Elapsed:F1}ms >= 1500ms -> TẮT ĐÈN UHF ngay lập tức", elapsedMs);
+                    IsRfidScanning = false;
+                }
+            }
         }
 
         private async Task ShowSuccessAndResetFormAsync(string successMessage)

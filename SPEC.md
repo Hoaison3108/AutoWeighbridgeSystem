@@ -3,6 +3,10 @@
 > **Phiên bản:** 1.x | **Cập nhật:** 2026-05-18  
 > **Công ty:** Khoáng Sản Rạng Đông | **Nền tảng:** WPF .NET 8 / x86
 
+> [!IMPORTANT]
+> **Quy tắc cộng tác của AI (AI Collaboration Rule):**  
+> Trước khi thực hiện bất kỳ chỉnh sửa nào vào mã nguồn của hệ thống (file `.cs`, `.xaml`, `.json`, `.md`, v.v.), AI **bắt buộc phải giải thích chi tiết nguyên nhân, giải pháp và vị trí cần sửa đổi cho Người dùng**. Chỉ khi nhận được sự đồng ý/xác nhận từ Người dùng, AI mới được tiến hành thay đổi mã nguồn thực tế.
+
 ---
 
 ## 1. TỔNG QUAN
@@ -190,7 +194,9 @@ Cầu nối giữa Hardware Events và Business Logic:
 - **RFID power management:** đánh thức khi xe lên cân, ngủ ngay sau khi đọc thẻ, thức lại sau khi lưu phiếu xong
 - **Hardware Watchdog:** nếu 5 phút không có data → ForceReconnect
 - **Pending Timeout:** xe quẹt thẻ mà không lên cân sau N giây → xóa hàng chờ
-- Chuyển tiếp events đến ViewModel: AutoSaveRequested, FormResetRequested, CameraMessageRequested, HardwareStatusChanged
+- **Đồng bộ trạng thái khởi động (Startup Race Condition Fix):** Cung cấp phương thức `RequestHardwareStatusRefresh()` gọi trên UI thread để cho phép `DashboardViewModel` yêu cầu phát lại toàn bộ trạng thái sống thực tế của phần cứng ngay khi vừa khởi động xong, tránh tình trạng mất sự kiện trạng thái ban đầu do ViewModel chưa subscribe.
+- **Tối ưu đèn trạng thái:** Đèn RFID kết nối thành công hiển thị màu Xanh (Online) thay vì màu Vàng (Connecting). Đèn UHF (nhấp nháy) tự động đồng bộ trạng thái quét thực tế thông qua việc kích hoạt sự kiện `RfidScanningStateChanged` ngay khi yêu cầu refresh.
+- Chuyển tiếp events đến ViewModel: AutoSaveRequested, FormResetRequested, CameraMessageRequested, HardwareStatusChanged, RfidScanningStateChanged
 
 ### DashboardSaveService (Singleton)
 Thực thi lệnh lưu phiếu từ Coordinator:
@@ -200,7 +206,7 @@ Thực thi lệnh lưu phiếu từ Coordinator:
 ### BackgroundAutomationService (Singleton, IDisposable)
 Chạy ngầm 24/7 bất kể View nào đang hiển thị:
 - **Cân tự động:** lắng nghe Coordinator.AutoSaveRequested → ExecuteSaveAsync → hiện toast nếu không ở Dashboard
-- **Đăng ký bì tự động:** lắng nghe RfidMultiService.CardRead (Desk) → nếu xe đã đăng ký và cân ổn định → cập nhật TareWeight
+- **Đăng ký bì tự động:** lắng nghe RfidMultiService.CardRead (Desk) → nếu xe đã đăng ký và cân ổn định → cập nhật TareWeight. Cơ chế kích chuông báo hiệu được thiết kế dưới dạng bất đồng bộ hoàn toàn (fire-and-forget), đảm bảo giao diện người dùng (UI) và Toast phản hồi tức thời (0ms) mà không bị giữ trễ bởi 1.5 giây thời lượng còi kêu.
 
 ### RfidBusinessService (Singleton)
 - ProcessRawCardAsync: clean card ID → tra DB → trả RfidProcessResult(IsSuccess, IsNewCard, ExistingVehicle)
@@ -244,6 +250,7 @@ Chạy ngầm 24/7 bất kể View nào đang hiển thị:
 - ManualSaveAsync: chờ ổn định vô hạn → tự động chốt → EnsureVehicleRegisteredAsync → ProcessAndSaveWeighingAsync
 - EnsureVehicleRegisteredAsync: nếu xe chưa có trong DB → hiện QuickVehicleRegisterView overlay → chờ result
 - HardwareStatus: HardwareStatusMonitor model, dot màu theo trạng thái (Online/Offline/Connecting/Reconnecting/Disabled)
+- **Tối ưu hóa hiển thị đèn UHF (IsRfidScanning Visual Hold):** Để giải quyết vấn đề nhận diện thẻ cực nhanh (chỉ từ 10-50ms) khiến mắt người không kịp thấy đèn UHF chuyển màu xanh lá trước khi ngắt sóng và trở lại màu xám, `DashboardViewModel` áp dụng cơ chế giữ trạng thái sáng tối thiểu 1.5 giây (1500ms) thông qua một Timer bất đồng bộ. Việc giữ trạng thái này hoàn toàn là về mặt hiển thị (UI/UX) và không làm ảnh hưởng đến thời gian ngủ của anten vật lý thực tế (anten vẫn được ngắt sóng ngay lập tức trong dịch vụ phần cứng để chống đọc trùng).
 
 ### SettingsViewModel (Singleton)
 **Full hardware config:** Scale, Relay, SignalLight, RFID (3 đầu đọc), Camera, DB, Google Sheets, Users
@@ -407,7 +414,7 @@ ScaleProtocolFactory: Create(protocolName) → trả đúng implementation
 | Driver | Phần cứng | Giao tiếp |
 |---|---|---|
 | SerialHfReaderDriver | Đầu đọc HF 13.56MHz serial | SerialPort, parse frame ASCII |
-| HopelandSdkDriver | Đầu đọc UHF Hopeland | RFIDReaderAPI.dll native x86 |
+| HopelandSdkDriver | Đầu đọc UHF Hopeland | RFIDReaderAPI.dll native x86. Tối ưu hóa quét trực tiếp cổng Ăng-ten vật lý duy nhất (eAntennaNo._1) chuyên biệt cho dòng đầu đọc tích hợp Hopeland S130L giúp triệt tiêu trễ chuyển mạch RF ảo. Hoạt động tối ưu ở BaudRate 115200. |
 
 IRfidReaderDriver: Open(port, baud), Close(), Dispose(), ResumeReading(), PauseReading(), CardDetected event, Disconnected event
 

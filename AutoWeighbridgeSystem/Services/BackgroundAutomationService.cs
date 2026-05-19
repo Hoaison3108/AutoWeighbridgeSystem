@@ -86,13 +86,16 @@ namespace AutoWeighbridgeSystem.Services
             if (result.IsSuccess)
             {
                 Log.Information("[AUTOMATION] Đã lưu phiếu tự động thành công: {Plate}", pendingData.LicensePlate);
-                
+
+                // Đánh thức RFID và ghi nhận lưu thành công để phục vụ cân nối đuôi
+                _coordinator.MarkAsSaved(pendingData.RfidTagId, result.FinalWeight);
+
                 // CHỈ HIỆN TOAST NẾU NGƯỜI DÙNG ĐANG KHÔNG Ở TAB DASHBOARD
                 if (_viewTracker.CurrentView != ViewType.Dashboard)
                 {
                     _notificationService.ShowInfo($"[AUTO] Đã lưu phiếu cân cho xe {pendingData.LicensePlate}: {result.FinalWeight:N0} kg");
                 }
-                
+
                 // Thông báo cho UI làm mới danh sách (vẫn làm mới kể cả đang ở tab đó để nhảy số)
                 DataChanged?.Invoke(UiText.Messages.AutoSaveSuccessOverlay(pendingData.LicensePlate, result.FinalWeight, result.Message));
             }
@@ -120,7 +123,7 @@ namespace AutoWeighbridgeSystem.Services
                 try
                 {
                     var result = await _rfidBusiness.ProcessRawCardAsync(cardId);
-                    
+
                     // Chỉ xử lý xe ĐÃ ĐĂNG KÝ thẻ (Cập nhật bì tự động)
                     if (result.IsSuccess && result.ExistingVehicle != null)
                     {
@@ -129,22 +132,23 @@ namespace AutoWeighbridgeSystem.Services
 
                         if (currentWeight >= _minWeightThreshold && isStable)
                         {
-                            Log.Information("[AUTOMATION] Cập nhật bì tự động cho xe: {Plate}, Cân nặng: {Weight}", 
+                            Log.Information("[AUTOMATION] Cập nhật bì tự động cho xe: {Plate}, Cân nặng: {Weight}",
                                 result.ExistingVehicle.LicensePlate, currentWeight);
-                            
+
                             // Thực hiện cập nhật vào DB
                             var success = await _rfidBusiness.UpdateVehicleTareWeightAsync(result.ExistingVehicle.VehicleId, currentWeight);
-                            
+
                             if (success)
                             {
-                                await _alarmService.TriggerAlarmAsync();
-                                
+                                // Kích hoạt chuông bất đồng bộ không chặn luồng (fire-and-forget) để UI cập nhật tức thì
+                                _ = _alarmService.TriggerAlarmAsync();
+
                                 // CHỈ HIỆN TOAST NẾU NGƯỜI DÙNG ĐANG KHÔNG Ở TAB ĐĂNG KÝ XE
                                 if (_viewTracker.CurrentView != ViewType.VehicleRegistration)
                                 {
                                     _notificationService.ShowInfo($"[AUTO] Đã cập nhật bì tự động cho xe {result.ExistingVehicle.LicensePlate}: {currentWeight:N0} kg");
                                 }
-                                
+
                                 DataChanged?.Invoke($"✔️ ĐÃ CẬP NHẬT BÌ TỰ ĐỘNG\n{result.ExistingVehicle.LicensePlate} ({currentWeight:N0} kg)");
                             }
                         }
@@ -177,9 +181,9 @@ namespace AutoWeighbridgeSystem.Services
 
         public void Dispose()
         {
-            _coordinator.AutoSaveRequested        -= OnAutoSaveRequested;
-            _rfidService.CardRead                 -= OnRfidCardReadAtDesk;
-            _scaleService.WeightChanged           -= OnScaleWeightChangedForDeskControl;
+            _coordinator.AutoSaveRequested -= OnAutoSaveRequested;
+            _rfidService.CardRead -= OnRfidCardReadAtDesk;
+            _scaleService.WeightChanged -= OnScaleWeightChangedForDeskControl;
             Log.Information("[AUTOMATION] Background Automation Service đã dừng.");
         }
     }

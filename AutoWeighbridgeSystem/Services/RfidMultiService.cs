@@ -239,21 +239,33 @@ namespace AutoWeighbridgeSystem.Services
         /// </summary>
         public void SetAutoReadersActive(bool isActive)
         {
-            if (IsAutoReadersActive == isActive) return;
+            Log.Information("[UHF-DEBUG] Gọi SetAutoReadersActive({IsActive}). Trạng thái cũ IsAutoReadersActive = {OldState}", isActive, IsAutoReadersActive);
+            if (IsAutoReadersActive == isActive)
+            {
+                Log.Information("[UHF-DEBUG] SetAutoReadersActive Trạng thái không đổi -> Bỏ qua.");
+                return;
+            }
             IsAutoReadersActive = isActive;
  
+            Log.Information("[UHF-DEBUG] Kích hoạt sự kiện AutoReadersStateChanged({IsActive})", isActive);
             AutoReadersStateChanged?.Invoke(isActive);
  
             lock (_readers)
             {
-                // Chỉ điều khiển ScaleIn và ScaleOut
-                foreach (var entry in _readers.Where(r =>
-                    r.Driver != null && r.RoleName != Models.ReaderRoles.Desk))
+                var autoReaders = _readers.Where(r => r.Driver != null && r.RoleName != Models.ReaderRoles.Desk).ToList();
+                Log.Information("[UHF-DEBUG] Áp dụng trạng thái cho {Count} đầu đọc anten tự động.", autoReaders.Count);
+                foreach (var entry in autoReaders)
                 {
                     if (isActive)
+                    {
+                        Log.Information("[UHF-DEBUG] Kích hoạt phát sóng quét thẻ (ResumeReading) trên COM Port: {Port} cho vai trò: {Role}", entry.ComPort, entry.RoleName);
                         entry.Driver!.ResumeReading();
+                    }
                     else
+                    {
+                        Log.Information("[UHF-DEBUG] Tạm dừng phát sóng quét thẻ (PauseReading) trên COM Port: {Port} cho vai trò: {Role}", entry.ComPort, entry.RoleName);
                         entry.Driver!.PauseReading();
+                    }
                 }
             }
         }

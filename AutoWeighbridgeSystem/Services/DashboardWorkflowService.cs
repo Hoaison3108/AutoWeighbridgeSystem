@@ -30,6 +30,7 @@ namespace AutoWeighbridgeSystem.Services
         private string? _pendingProductName;
         private int _pendingVehicleId;
         private bool _pendingIsOnePassMode;
+        private string? _pendingRfidTagId;
 
         /// <summary>Ngưỡng trọng lượng tối thiểu (kg) để cân được coi là hợp lệ (mặc định 200kg).</summary>
         public decimal MinWeightThreshold { get; private set; } = 200;
@@ -78,6 +79,7 @@ namespace AutoWeighbridgeSystem.Services
                 _pendingCustomerName = null;
                 _pendingProductName  = null;
                 _pendingVehicleId    = 0;
+                _pendingRfidTagId    = null;
                 HasPendingVehicle    = false;
             }
         }
@@ -92,7 +94,8 @@ namespace AutoWeighbridgeSystem.Services
                     _pendingCustomerName,
                     _pendingProductName,
                     _pendingVehicleId,
-                    _pendingIsOnePassMode);
+                    _pendingIsOnePassMode,
+                    _pendingRfidTagId);
             }
         }
 
@@ -158,17 +161,19 @@ namespace AutoWeighbridgeSystem.Services
                         _pendingCustomerName,
                         _pendingProductName,
                         _pendingVehicleId,
-                        _pendingIsOnePassMode);
+                        _pendingIsOnePassMode,
+                        _pendingRfidTagId);
  
                     // Lưu lại tải trọng xe này để làm mốc reset cho xe sau nếu cân bị kẹt
                     _lastSavedWeight = weight;
-
+ 
                     // Xóa dữ liệu sau khi đã lấy snapshot
                     _pendingLicensePlate = null;
                     _pendingCustomerName = null;
                     _pendingProductName  = null;
                     _pendingVehicleId    = 0;
                     _pendingIsOnePassMode = false;
+                    _pendingRfidTagId    = null;
                     HasPendingVehicle    = false;
  
                     return ScaleWorkflowDecision.SaveWithPending(weight, pending);
@@ -250,6 +255,7 @@ namespace AutoWeighbridgeSystem.Services
                 _pendingProductName  = selectedProductName ?? "Hàng hóa";
                 _pendingVehicleId    = vehicle.VehicleId;
                 _pendingIsOnePassMode = isOnePassMode;
+                _pendingRfidTagId    = cardId;
                 HasPendingVehicle    = true;
 
                 if (isScaleStable && currentWeight >= MinWeightThreshold)
@@ -259,7 +265,8 @@ namespace AutoWeighbridgeSystem.Services
                         _pendingCustomerName,
                         _pendingProductName,
                         _pendingVehicleId,
-                        _pendingIsOnePassMode);
+                        _pendingIsOnePassMode,
+                        _pendingRfidTagId);
 
                     // Reset ngay lập tức vì lệnh lưu phiếu sẽ được thực thi
                     _pendingLicensePlate = null;
@@ -267,6 +274,7 @@ namespace AutoWeighbridgeSystem.Services
                     _pendingProductName  = null;
                     _pendingVehicleId    = 0;
                     _pendingIsOnePassMode = false;
+                    _pendingRfidTagId    = null;
                     HasPendingVehicle    = false;
 
                     return RfidWorkflowDecision.SaveNow(currentWeight, pending);
@@ -282,7 +290,7 @@ namespace AutoWeighbridgeSystem.Services
     // =========================================================================
 
     /// <summary>Dữ liệu xe đang chờ cân (snapshot tại thời điểm RFID quét).</summary>
-    public sealed record PendingVehicleData(string? LicensePlate, string? CustomerName, string? ProductName, int VehicleId, bool IsOnePassMode);
+    public sealed record PendingVehicleData(string? LicensePlate, string? CustomerName, string? ProductName, int VehicleId, bool IsOnePassMode, string? RfidTagId = null);
 
     /// <summary>
     /// Kết quả quyết định từ <see cref="DashboardWorkflowService.EvaluateScaleEvent"/>.
