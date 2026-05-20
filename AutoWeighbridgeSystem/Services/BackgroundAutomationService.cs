@@ -80,6 +80,9 @@ namespace AutoWeighbridgeSystem.Services
             //   không phụ thuộc vào việc VehicleRegistrationViewModel hay DashboardViewModel đã được tạo chưa.
             _scaleService.WeightChanged += OnScaleWeightChangedForDeskControl;
 
+            // Đồng bộ hóa trạng thái Desk reader theo trọng lượng cân hiện tại ngay khi khởi động
+            OnScaleWeightChangedForDeskControl(_scaleService.CurrentWeight, _scaleService.IsScaleStable);
+
             Log.Information("[AUTOMATION] Background Automation Service đã khởi động.");
         }
 

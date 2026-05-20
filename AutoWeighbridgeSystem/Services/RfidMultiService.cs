@@ -234,7 +234,7 @@ namespace AutoWeighbridgeSystem.Services
         /// nhận thẻ ngay cả khi cân không có xe.
         /// </para>
         /// </summary>
-        private bool _isDeskReaderRequestedActive = true;
+        private bool _isDeskReaderRequestedActive = false;
 
         /// <summary>
         /// Bật/Tắt chế độ quét của các đầu đọc ngoài trạm cân (ScaleIn, ScaleOut).

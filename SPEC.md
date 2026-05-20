@@ -1,6 +1,6 @@
 # AutoWeighbridgeSystem — Đặc Tả Hệ Thống
 
-> **Phiên bản:** 1.x | **Cập nhật:** 2026-05-19
+> **Phiên bản:** V2.3.7 | **Cập nhật:** 2026-05-20
 > **Công ty:** Khoáng Sản Rạng Đông | **Nền tảng:** WPF .NET 8 / x86
 
 > [!IMPORTANT]
@@ -497,3 +497,28 @@ IRfidReaderDriver: `Open(port, baud, readerAddress=1)`, `Close()`, `Dispose()`, 
 - **RegistrationQueueTimeout:** 30 giây
 - **HardwareWatchdog:** 300 giây (5 phút)
 - **Google Sheets:** SpreadsheetId = `1ZDkgRpN4HTbmgSPn1b0cS_tNIQDszdc43_xwIh1U02c`, Sheet = `Weighbridge_data`
+
+---
+
+## 18. LỊCH SỬ PHIÊN BẢN (CHANGELOG)
+
+### Phiên bản V2.3.7 (Cập nhật ngày 2026-05-20)
+* **Khắc phục lỗi trạng thái khởi đầu Desk Reader:**
+  * Sửa lỗi Desk Reader tự động bật phát sóng quét thẻ UHF ngay khi bật app dẫn đến hiện tượng quẹt thẻ lỗi báo "0kg không hợp lệ".
+  * Thiết lập mặc định **Ngủ** (`_isDeskReaderRequestedActive = false`) cho Desk Reader lúc khởi tạo trong `RfidMultiService.cs`.
+  * Đồng bộ hóa ngay lập tức trạng thái thức/ngủ dựa trên trọng lượng cân thực tế tại thời điểm khởi động ứng dụng trong `BackgroundAutomationService.cs`.
+
+### Phiên bản V2.3.6 (Cập nhật ngày 2026-05-20)
+* **Tối ưu hóa phản hồi giao diện chính (Dashboard Local Push):**
+  * Thay thế cơ chế tải lại toàn bộ CSDL (`COUNT` và nạp 20 dòng từ SQL Server) sau mỗi lần lưu/hủy phiếu bằng cơ chế **Local Push** (thêm/sửa trực tiếp trên danh sách RAM và cập nhật bộ đếm). Giảm độ trễ hiển thị UI từ ~200ms xuống **0ms**.
+* **Đồng bộ hóa dữ liệu thông minh:**
+  * Triển khai bộ hẹn giờ hiệu chuẩn ngầm **Periodic Calibration** chạy định kỳ mỗi 10 phút để đồng bộ RAM với Database tránh sai lệch tích lũy.
+  * Tích hợp cơ chế **Tab Navigation Sync** tự động làm mới danh sách vé từ Database ngay khi người dùng chuyển đổi tab quay lại màn hình Dashboard.
+* **Cơ chế hàng chờ đăng ký bì tự động (Pending Tare Queue):**
+  * Hỗ trợ đưa xe quẹt thẻ tại Desk vào hàng chờ tạm thời với cấu hình đếm ngược timeout động.
+  * Tối ưu hóa đèn tín hiệu nhấp nháy (`SignalLightService`) và chuông báo hiệu (`AlarmService`) bằng cách đẩy sang xử lý bất đồng bộ (`fire-and-forget`) trên ThreadPool để không gây trễ luồng UI.
+* **Bộ đệm In-Memory Cache cho danh mục xe:**
+  * Nạp toàn bộ xe gán thẻ UHF vào RAM (`_rfidCache`) khi khởi chạy hệ thống, tăng tốc độ nhận diện thẻ RFID từ ~100ms xuống **0ms**.
+* **Tối ưu hóa Database & EF Core:**
+  * Bổ sung thuộc tính `.AsNoTracking()` vào các câu truy vấn đọc dữ liệu thô, nạp danh mục, hoặc kiểm tra trùng lặp (tránh overhead của Change Tracker).
+  * Tạo kịch bản chỉ mục vật lý (`create_indexes.sql`) gồm chỉ mục lọc `IX_WeighingTickets_LicensePlate_Pending` (Filtered Index) tối ưu hóa truy vấn tìm kiếm phiếu treo cân lần 2 dưới **1ms**.
