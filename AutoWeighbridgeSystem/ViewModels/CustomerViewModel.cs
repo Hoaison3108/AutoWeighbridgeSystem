@@ -102,6 +102,7 @@ namespace AutoWeighbridgeSystem.ViewModels
 
                 // Kiểm tra tồn tại (bao gồm cả hàng ẩn)
                 var existing = await db.Customers.IgnoreQueryFilters()
+                    .AsNoTracking()
                     .FirstOrDefaultAsync(c => c.CustomerId == SelectedCustomer.CustomerId);
 
                 if (!IsEditMode) // CHẾ ĐỘ THÊM MỚI

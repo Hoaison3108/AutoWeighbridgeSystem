@@ -18,19 +18,70 @@ namespace AutoWeighbridgeSystem.Services
     {
         private readonly IDbContextFactory<AppDbContext> _dbContextFactory;
 
+        private readonly Dictionary<string, Vehicle> _rfidCache = new();
+        private readonly object _cacheLock = new();
+        private bool _isCacheLoaded = false;
+
         public RfidBusinessService(IDbContextFactory<AppDbContext> dbContextFactory)
         {
             _dbContextFactory = dbContextFactory;
         }
 
+        private void EnsureCacheLoaded()
+        {
+            if (_isCacheLoaded) return;
+            lock (_cacheLock)
+            {
+                if (_isCacheLoaded) return;
+                ReloadCacheInternal();
+            }
+        }
+
+        private void ReloadCacheInternal()
+        {
+            try
+            {
+                using var db = _dbContextFactory.CreateDbContext();
+                var vehicles = db.Vehicles
+                    .AsNoTracking()
+                    .Include(v => v.Customer)
+                    .Where(v => !v.IsDeleted && !string.IsNullOrEmpty(v.RfidCardId))
+                    .ToList();
+
+                _rfidCache.Clear();
+                foreach (var v in vehicles)
+                {
+                    string cleanRfid = v.RfidCardId.Trim().ToUpperInvariant();
+                    if (!string.IsNullOrEmpty(cleanRfid))
+                    {
+                        _rfidCache[cleanRfid] = v;
+                    }
+                }
+                _isCacheLoaded = true;
+                Serilog.Log.Information("[CACHE] Đã nạp thành công {Count} xe vào bộ nhớ đệm RFID.", _rfidCache.Count);
+            }
+            catch (Exception ex)
+            {
+                Serilog.Log.Error(ex, "[CACHE] Lỗi khi nạp dữ liệu xe vào bộ nhớ đệm");
+            }
+        }
+
         /// <summary>
-        /// Xử lý mã thẻ RFID thô: làm sạch → tra cứu database → trả về kết quả.
-        /// <list type="bullet">
-        ///   <item>Nếu thẻ chưa đăng ký: <see cref="RfidProcessResult.IsNewCard"/> = <c>true</c>.</item>
-        ///   <item>Nếu thẻ đã gắn với xe: <see cref="RfidProcessResult.ExistingVehicle"/> chứa thông tin xe.</item>
+        /// Đồng bộ hoặc làm mới lại toàn bộ dữ liệu cache từ Database.
+        /// </summary>
+        public void ReloadCache()
+        {
+            lock (_cacheLock)
+            {
+                ReloadCacheInternal();
+            }
+        }
+
+        /// <summary>
+        /// Xử lý mã thẻ RFID thô: làm sạch → tra cứu từ bộ nhớ đệm RAM → trả về kết quả.
         /// </list>
         /// </summary>
-        /// <param name="rawCardId">Chuỗi thô nhận từ Serial Port (có thể chứa ký tự điều khiển).</param>
+        /// <param name="rawCardId">Chuỗi thô nhận từ Serial Port.</param>
         /// <returns><see cref="RfidProcessResult"/> chứa kết quả tra cứu.</returns>
         public async Task<RfidProcessResult> ProcessRawCardAsync(string rawCardId)
         {
@@ -39,9 +90,6 @@ namespace AutoWeighbridgeSystem.Services
             try
             {
                 // 1. Lọc lấy toàn bộ ký tự HEX hợp lệ (0-9 và A-F).
-                // Hỗ trợ cả 2 loại đầu đọc:
-                //   - HF Serial (SerialHfReaderDriver): trả chuỗi số thuần "0001234567"
-                //   - UHF Hopeland SDK: trả EPC hex "0001DDD9014000000000" hoặc ngắn "0001"
                 string cleanId = Regex.Replace(rawCardId, @"[^0-9A-Fa-f]", "").ToUpperInvariant();
 
                 if (string.IsNullOrEmpty(cleanId))
@@ -53,18 +101,22 @@ namespace AutoWeighbridgeSystem.Services
 
                 result.CleanCardId = cleanId;
 
-                // 2. Tra cứu Database xem thẻ đã gán cho xe nào chưa
-                using var db = _dbContextFactory.CreateDbContext();
-                result.ExistingVehicle = await db.Vehicles
-                    .Include(v => v.Customer)
-                    .FirstOrDefaultAsync(v => v.RfidCardId == result.CleanCardId && !v.IsDeleted);
+                // 2. Tra cứu từ bộ nhớ đệm RAM thay vì Database
+                EnsureCacheLoaded();
+                lock (_cacheLock)
+                {
+                    if (_rfidCache.TryGetValue(result.CleanCardId, out var cachedVehicle))
+                    {
+                        result.ExistingVehicle = cachedVehicle;
+                    }
+                }
 
                 result.IsSuccess = true;
             }
             catch (Exception ex)
             {
                 result.IsSuccess    = false;
-                result.ErrorMessage = "Lỗi Database khi tra cứu thẻ: " + ex.Message;
+                result.ErrorMessage = "Lỗi khi tra cứu thẻ từ bộ nhớ đệm: " + ex.Message;
             }
 
             return result;
@@ -94,6 +146,7 @@ namespace AutoWeighbridgeSystem.Services
                 }
 
                 await db.SaveChangesAsync();
+                ReloadCache(); // Tải lại bộ nhớ đệm sau khi lưu thay đổi
                 return true;
             }
             catch (Exception ex)

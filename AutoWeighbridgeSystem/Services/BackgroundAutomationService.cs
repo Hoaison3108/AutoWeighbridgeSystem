@@ -1,4 +1,5 @@
 using System;
+using System.Threading;
 using System.Threading.Tasks;
 using AutoWeighbridgeSystem.Models;
 using AutoWeighbridgeSystem.Common;
@@ -22,11 +23,19 @@ namespace AutoWeighbridgeSystem.Services
         private readonly IUserNotificationService _notificationService;
         private readonly AlarmService _alarmService;
         private readonly ViewTrackerService _viewTracker;
+        private readonly SignalLightService _signalLightService;
 
         private readonly decimal _minWeightThreshold;
+        private readonly int _registrationQueueTimeoutSeconds;
 
-        /// <summary>Sự kiện báo cho các UI (Dashboard/Registration) biết cần làm mới danh sách dữ liệu. Có thể truyền thông báo hiển thị.</summary>
-        public event Action<string>? DataChanged;
+        // Quản lý hàng chờ đăng ký/cập nhật bì tự động
+        private readonly object _tareLock = new();
+        private PendingTareVehicleData? _pendingTareVehicle;
+        private CancellationTokenSource? _tareTimeoutCts;
+        private bool _wasScaleOccupiedForTare = false;
+
+        /// <summary>Sự kiện báo cho các UI biết cần làm mới danh sách dữ liệu. Truyền kèm thông điệp hiển thị và đối tượng vé cân nếu có.</summary>
+        public event Action<string, WeighingTicket?>? DataChanged;
 
         public BackgroundAutomationService(
             DashboardEventCoordinator coordinator,
@@ -37,7 +46,8 @@ namespace AutoWeighbridgeSystem.Services
             IConfiguration configuration,
             IUserNotificationService notificationService,
             AlarmService alarmService,
-            ViewTrackerService viewTracker)
+            ViewTrackerService viewTracker,
+            SignalLightService signalLightService)
         {
             _coordinator = coordinator;
             _saveService = saveService;
@@ -48,9 +58,16 @@ namespace AutoWeighbridgeSystem.Services
             _notificationService = notificationService;
             _alarmService = alarmService;
             _viewTracker = viewTracker;
+            _signalLightService = signalLightService;
+
+            // Khởi tạo các kết nối COM của đèn ngầm từ lúc bật app để phản hồi tức thời
+            _signalLightService.Initialize();
 
             _minWeightThreshold = decimal.TryParse(
                 configuration["ScaleSettings:MinWeightThreshold"], out decimal mt) ? mt : 200;
+
+            _registrationQueueTimeoutSeconds = int.TryParse(
+                configuration["ScaleSettings:RegistrationQueueTimeoutSeconds"], out int rqts) ? rqts : 30;
 
             // 1. Đăng ký lắng nghe Cân tự động
             _coordinator.AutoSaveRequested += OnAutoSaveRequested;
@@ -97,7 +114,7 @@ namespace AutoWeighbridgeSystem.Services
                 }
 
                 // Thông báo cho UI làm mới danh sách (vẫn làm mới kể cả đang ở tab đó để nhảy số)
-                DataChanged?.Invoke(UiText.Messages.AutoSaveSuccessOverlay(pendingData.LicensePlate, result.FinalWeight, result.Message));
+                DataChanged?.Invoke(UiText.Messages.AutoSaveSuccessOverlay(pendingData.LicensePlate, result.FinalWeight, result.Message), result.Ticket);
             }
             else
             {
@@ -127,42 +144,48 @@ namespace AutoWeighbridgeSystem.Services
                     // Chỉ xử lý xe ĐÃ ĐĂNG KÝ thẻ (Cập nhật bì tự động)
                     if (result.IsSuccess && result.ExistingVehicle != null)
                     {
-                        decimal currentWeight = _scaleService.CurrentWeight;
-                        bool isStable = _scaleService.IsScaleStable;
-
-                        if (currentWeight >= _minWeightThreshold && isStable)
+                        lock (_tareLock)
                         {
-                            Log.Information("[AUTOMATION] Cập nhật bì tự động cho xe: {Plate}, Cân nặng: {Weight}",
-                                result.ExistingVehicle.LicensePlate, currentWeight);
-
-                            // Thực hiện cập nhật vào DB
-                            var success = await _rfidBusiness.UpdateVehicleTareWeightAsync(result.ExistingVehicle.VehicleId, currentWeight);
-
-                            if (success)
+                            if (_pendingTareVehicle != null)
                             {
-                                // Kích hoạt chuông bất đồng bộ không chặn luồng (fire-and-forget) để UI cập nhật tức thì
-                                _ = _alarmService.TriggerAlarmAsync();
-
-                                // CHỈ HIỆN TOAST NẾU NGƯỜI DÙNG ĐANG KHÔNG Ở TAB ĐĂNG KÝ XE
-                                if (_viewTracker.CurrentView != ViewType.VehicleRegistration)
-                                {
-                                    _notificationService.ShowInfo($"[AUTO] Đã cập nhật bì tự động cho xe {result.ExistingVehicle.LicensePlate}: {currentWeight:N0} kg");
-                                }
-
-                                DataChanged?.Invoke($"✔️ ĐÃ CẬP NHẬT BÌ TỰ ĐỘNG\n{result.ExistingVehicle.LicensePlate} ({currentWeight:N0} kg)");
+                                Log.Information("[AUTOMATION] Đã có xe {Plate} trong hàng chờ cập nhật bì. Bỏ qua thẻ mới: {NewPlate}.",
+                                    _pendingTareVehicle.LicensePlate, result.ExistingVehicle.LicensePlate);
+                                return;
                             }
+
+                            _pendingTareVehicle = new PendingTareVehicleData(
+                                result.ExistingVehicle.VehicleId,
+                                result.ExistingVehicle.LicensePlate,
+                                DateTime.Now
+                            );
+
+                            _wasScaleOccupiedForTare = _scaleService.CurrentWeight >= _minWeightThreshold;
+
+                            // Hủy timeout cũ nếu có và bắt đầu timeout mới
+                            _tareTimeoutCts?.Cancel();
+                            _tareTimeoutCts = new CancellationTokenSource();
+                            StartTareTimeout(_tareTimeoutCts.Token);
                         }
+
+                        Log.Information("[AUTOMATION] Đã nhận thẻ đăng ký bì cho xe: {Plate}. Chờ cân ổn định...", result.ExistingVehicle.LicensePlate);
+                        DataChanged?.Invoke($"⏳ ĐÃ NHẬN THẺ ĐĂNG KÝ BÌ\nXe: {result.ExistingVehicle.LicensePlate}\nVui lòng di chuyển xe lên cân.", null);
+
+                        // Kích hoạt đèn tín hiệu ngầm (chạy luồng riêng ThreadPool, không ảnh hưởng đến phần mềm)
+                        _ = Task.Run(() => _signalLightService.TriggerLightAsync());
+
+                        // Kiểm tra ngay lập tức nếu cân hiện tại đã ổn định sẵn
+                        CheckPendingTareUpdate(_scaleService.CurrentWeight, _scaleService.IsScaleStable);
                     }
                 }
                 catch (Exception ex)
                 {
-                    Log.Error(ex, "[AUTOMATION] Lỗi xử lý đăng ký xe tự động ngầm");
+                    Log.Error(ex, "[AUTOMATION] Lỗi xử lý đăng ký xe tự động ngầm khi nhận thẻ");
                 }
             });
         }
 
         // =========================================================================
-        // ĐIỀU KHIỂN DESK READER THỨC/NGỦ (AUTO MODE)
+        // ĐIỀU KHIỂN DESK READER THỨC/NGỦ (AUTO MODE) & XỬ LÝ HÀNG CHỜ BÌ
         // =========================================================================
 
         /// <summary>
@@ -177,6 +200,120 @@ namespace AutoWeighbridgeSystem.Services
 
             bool vehicleOnScale = weight >= _minWeightThreshold;
             _rfidService.SetDeskReaderActive(vehicleOnScale);
+
+            // Kiểm tra và xử lý hàng chờ cập nhật bì khi cân nặng hoặc trạng thái ổn định thay đổi
+            CheckPendingTareUpdate(weight, isStable);
+        }
+
+        private void CheckPendingTareUpdate(decimal weight, bool isStable)
+        {
+            PendingTareVehicleData? targetVehicle = null;
+            lock (_tareLock)
+            {
+                if (_pendingTareVehicle == null) return;
+
+                bool vehicleOnScale = weight >= _minWeightThreshold;
+
+                // Nếu xe đã từng lên cân, giờ đi xuống cân dưới ngưỡng trước khi ổn định -> Hủy lệnh chờ
+                if (_wasScaleOccupiedForTare && !vehicleOnScale)
+                {
+                    targetVehicle = _pendingTareVehicle;
+                    Log.Information("[AUTOMATION] Xe {Plate} đã xuống cân trước khi cập nhật bì. Hủy hàng chờ.", targetVehicle.LicensePlate);
+                    ResetTareQueue();
+                    
+                    // Phát thông báo hủy ra ngoài UI
+                    DataChanged?.Invoke($"❌ HỦY CẬP NHẬT BÌ\nXe {targetVehicle.LicensePlate} đã xuống cân.", null);
+                    return;
+                }
+
+                if (vehicleOnScale)
+                {
+                    _wasScaleOccupiedForTare = true;
+                }
+
+                // Nếu cân ổn định và có xe trên cân -> Lưu
+                if (isStable && vehicleOnScale)
+                {
+                    targetVehicle = _pendingTareVehicle;
+                    ResetTareQueue(); // Xóa hàng chờ ngay để tránh xử lý trùng lặp
+                }
+            }
+
+            if (targetVehicle != null)
+            {
+                // Tiến hành lưu vào cơ sở dữ liệu bất đồng bộ
+                _ = Task.Run(async () =>
+                {
+                    try
+                    {
+                        Log.Information("[AUTOMATION] Thực hiện cập nhật bì tự động cho xe: {Plate}, Trọng lượng: {Weight}",
+                            targetVehicle.LicensePlate, weight);
+
+                        var success = await _rfidBusiness.UpdateVehicleTareWeightAsync(targetVehicle.VehicleId, weight);
+
+                        if (success)
+                        {
+                            _ = _alarmService.TriggerAlarmAsync();
+
+                            if (_viewTracker.CurrentView != ViewType.VehicleRegistration)
+                            {
+                                _notificationService.ShowInfo($"[AUTO] Đã cập nhật bì tự động cho xe {targetVehicle.LicensePlate}: {weight:N0} kg");
+                            }
+
+                            DataChanged?.Invoke($"✔️ ĐÃ CẬP NHẬT BÌ TỰ ĐỘNG\n{targetVehicle.LicensePlate} ({weight:N0} kg)", null);
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        Log.Error(ex, "[AUTOMATION] Lỗi xử lý cập nhật bì tự động từ hàng chờ");
+                    }
+                });
+            }
+        }
+
+        private void StartTareTimeout(CancellationToken token)
+        {
+            Task.Run(async () =>
+            {
+                try
+                {
+                    await Task.Delay(TimeSpan.FromSeconds(_registrationQueueTimeoutSeconds), token);
+
+                    if (token.IsCancellationRequested) return;
+
+                    string? plate = null;
+                    lock (_tareLock)
+                    {
+                        if (_pendingTareVehicle != null)
+                        {
+                            plate = _pendingTareVehicle.LicensePlate;
+                            ResetTareQueue();
+                        }
+                    }
+
+                    if (plate != null)
+                    {
+                        Log.Information("[AUTOMATION] Hết thời gian chờ xe {Plate} lên cân để cập nhật bì. Xóa hàng chờ.", plate);
+                        DataChanged?.Invoke($"❌ HẾT THỜI GIAN CHỜ BÌ\nXe {plate} không lên cân.", null);
+                    }
+                }
+                catch (OperationCanceledException)
+                {
+                    // Hủy bình thường do cập nhật bì thành công hoặc xe xuống cân
+                }
+                catch (Exception ex)
+                {
+                    Log.Error(ex, "[AUTOMATION] Lỗi trong luồng đếm ngược timeout hàng chờ bì");
+                }
+            }, token);
+        }
+
+        private void ResetTareQueue()
+        {
+            _pendingTareVehicle = null;
+            _wasScaleOccupiedForTare = false;
+            _tareTimeoutCts?.Cancel();
+            _tareTimeoutCts = null;
         }
 
         public void Dispose()
@@ -184,7 +321,17 @@ namespace AutoWeighbridgeSystem.Services
             _coordinator.AutoSaveRequested -= OnAutoSaveRequested;
             _rfidService.CardRead -= OnRfidCardReadAtDesk;
             _scaleService.WeightChanged -= OnScaleWeightChangedForDeskControl;
+
+            lock (_tareLock)
+            {
+                _tareTimeoutCts?.Cancel();
+                _tareTimeoutCts?.Dispose();
+            }
+
             Log.Information("[AUTOMATION] Background Automation Service đã dừng.");
         }
     }
+
+    /// <summary>Dữ liệu xe đang chờ cập nhật bì.</summary>
+    public sealed record PendingTareVehicleData(int VehicleId, string LicensePlate, DateTime CreatedTime);
 }

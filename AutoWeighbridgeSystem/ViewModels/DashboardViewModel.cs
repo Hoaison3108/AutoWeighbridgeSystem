@@ -44,6 +44,7 @@ namespace AutoWeighbridgeSystem.ViewModels
         // =========================================================================
         private readonly SemaphoreSlim _saveLock = new SemaphoreSlim(1, 1);
         private readonly Action _updateWeightDisplayAction;
+        private readonly System.Threading.Timer? _calibrationTimer;
         private decimal _pendingDisplayWeight;
         private volatile bool _pendingDisplayStable;
         private TaskCompletionSource<bool> _quickRegisterTcs;
@@ -181,6 +182,19 @@ namespace AutoWeighbridgeSystem.ViewModels
             _ = LoadRecentTicketsAsync();
             _alarmService.Initialize();
             _signalLightService.Initialize();
+
+            // Định kỳ 10 phút hiệu chuẩn lại dữ liệu từ Database (đồng bộ lại RAM đề phòng sai lệch tích lũy)
+            _calibrationTimer = new System.Threading.Timer(async _ =>
+            {
+                try
+                {
+                    await LoadRecentTicketsAsync();
+                }
+                catch (Exception ex)
+                {
+                    Log.Error(ex, "Lỗi hiệu chuẩn dữ liệu định kỳ trên Dashboard");
+                }
+            }, null, TimeSpan.FromMinutes(10), TimeSpan.FromMinutes(10));
         }
 
         private void LoadUiConfiguration()
@@ -251,10 +265,10 @@ namespace AutoWeighbridgeSystem.ViewModels
             Application.Current?.Dispatcher.BeginInvoke(_updateWeightDisplayAction, DispatcherPriority.DataBind);
         }
 
-        private void OnBackgroundDataChanged(string successMessage)
+        private void OnBackgroundDataChanged(string successMessage, WeighingTicket? ticket)
         {
             Application.Current?.Dispatcher.InvokeAsync(async () => {
-                await ShowSuccessAndResetFormAsync(successMessage);
+                await ShowSuccessAndResetFormAsync(successMessage, ticket);
             });
         }
 
@@ -305,7 +319,7 @@ namespace AutoWeighbridgeSystem.ViewModels
             }
         }
 
-        private async Task ShowSuccessAndResetFormAsync(string successMessage)
+        private async Task ShowSuccessAndResetFormAsync(string successMessage, WeighingTicket? ticket = null)
         {
             // 1. Hiện thông báo lên Overlay (đứng yên không tự ẩn)
             if (!string.IsNullOrEmpty(successMessage))
@@ -313,8 +327,15 @@ namespace AutoWeighbridgeSystem.ViewModels
                 ShowCameraMessage(successMessage, false);
             }
             
-            // 2. Tải lại danh sách vé phía dưới
-            await LoadRecentTicketsAsync();
+            // 2. Cập nhật danh sách vé phía dưới cục bộ hoặc nạp lại từ DB nếu không có ticket
+            if (ticket != null)
+            {
+                UpdateRecentTicketsLocally(ticket);
+            }
+            else
+            {
+                await LoadRecentTicketsAsync();
+            }
             
             // 3. Chờ đúng 2 giây để người dùng đọc
             if (!string.IsNullOrEmpty(successMessage))
@@ -324,6 +345,32 @@ namespace AutoWeighbridgeSystem.ViewModels
             
             // 4. Dọn dẹp form (đồng thời ẩn Overlay)
             ResetForm();
+        }
+
+        private void UpdateRecentTicketsLocally(WeighingTicket ticket)
+        {
+            Application.Current?.Dispatcher?.Invoke(() => {
+                var existing = RecentTickets.FirstOrDefault(t => t.TicketID == ticket.TicketID);
+                if (existing != null)
+                {
+                    // Lần 2 (Cân ra / Hoàn thành): cập nhật phần tử trong collection để WPF render lại hàng đó
+                    int index = RecentTickets.IndexOf(existing);
+                    if (index >= 0)
+                    {
+                        RecentTickets[index] = ticket;
+                    }
+                }
+                else
+                {
+                    // Lần 1 (Cân vào / Tạo mới): chèn lên đầu và giới hạn 20 phần tử hiển thị
+                    RecentTickets.Insert(0, ticket);
+                    if (RecentTickets.Count > 20)
+                    {
+                        RecentTickets.RemoveAt(RecentTickets.Count - 1);
+                    }
+                    TodayTicketCount++;
+                }
+            });
         }
 
         private void OnFormResetRequested(string message) { ResetForm(); ShowCameraMessage(message); }
@@ -357,7 +404,7 @@ namespace AutoWeighbridgeSystem.ViewModels
                     // Ghi nhận trạng thái để phục vụ cân nối đuôi
                     _coordinator.MarkAsSaved(RfidInput, result.FinalWeight);
                     
-                    await ShowSuccessAndResetFormAsync(UiText.Messages.AutoSaveSuccessOverlay(LicensePlate, result.FinalWeight, result.Message));
+                    await ShowSuccessAndResetFormAsync(UiText.Messages.AutoSaveSuccessOverlay(LicensePlate, result.FinalWeight, result.Message), result.Ticket);
                 }
                 else
                 {
@@ -502,7 +549,26 @@ namespace AutoWeighbridgeSystem.ViewModels
             if (SelectedRecentTicket == null || SelectedRecentTicket.IsVoid) return;
             if (!_notificationService.Confirm(UiText.Messages.CancelTicketConfirm, UiText.Titles.Confirm)) return;
             var (isSuccess, message) = await _weighingBusiness.VoidTicketAsync(SelectedRecentTicket.TicketID);
-            if (isSuccess) { ShowCameraMessage($"ĐÃ HỦY: {message}"); await LoadRecentTicketsAsync(); }
+            if (isSuccess)
+            {
+                ShowCameraMessage($"ĐÃ HỦY: {message}");
+                var existing = RecentTickets.FirstOrDefault(t => t.TicketID == SelectedRecentTicket.TicketID);
+                if (existing != null)
+                {
+                    existing.IsVoid = true;
+                    existing.VoidReason = "Hủy thủ công";
+                    int index = RecentTickets.IndexOf(existing);
+                    if (index >= 0)
+                    {
+                        RecentTickets[index] = existing;
+                    }
+                    TodayTicketCount = Math.Max(0, TodayTicketCount - 1);
+                }
+                else
+                {
+                    await LoadRecentTicketsAsync();
+                }
+            }
             else _notificationService.ShowWarning(message);
         }
 
@@ -564,6 +630,7 @@ namespace AutoWeighbridgeSystem.ViewModels
             _cameraService.Reconnected                  -= OnCameraReconnected;
             _cameraService.MediaPlayer.Playing          -= OnMediaPlayerPlaying;
             _cameraService.MediaPlayer.EncounteredError -= OnMediaPlayerError;
+            _calibrationTimer?.Dispose();
             _saveLock.Dispose();
         }
     }

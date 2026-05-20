@@ -81,6 +81,7 @@ namespace AutoWeighbridgeSystem.ViewModels
         [ObservableProperty] private int _scaleStabilityDelta;
         [ObservableProperty] private int _scaleRfidCooldown;
         [ObservableProperty] private int _scaleQueueTimeout;
+        [ObservableProperty] private int _registrationQueueTimeout;
         [ObservableProperty] private int _scaleWatchdog;
         [ObservableProperty] private int _scaleBufferSize;
         [ObservableProperty] private bool _defaultToAutoMode;
@@ -204,6 +205,7 @@ namespace AutoWeighbridgeSystem.ViewModels
                 ScaleStabilityDelta = int.TryParse(_configuration["ScaleSettings:StabilityDelta"],        out int ssd) ? ssd : 50;
                 ScaleRfidCooldown   = int.TryParse(_configuration["ScaleSettings:RfidCooldownSeconds"],  out int src) ? src : 3;
                 ScaleQueueTimeout   = int.TryParse(_configuration["ScaleSettings:QueueTimeoutSeconds"],  out int sqt) ? sqt : 45;
+                RegistrationQueueTimeout = int.TryParse(_configuration["ScaleSettings:RegistrationQueueTimeoutSeconds"], out int rqt) ? rqt : 30;
                 ScaleWatchdog       = int.TryParse(_configuration["ScaleSettings:HardwareWatchdogSeconds"], out int swd) ? swd : 60;
                 ScaleBufferSize     = int.TryParse(_configuration["ScaleSettings:BufferSize"],           out int sbs) ? sbs : 3;
                 DefaultToAutoMode   = bool.TryParse(_configuration["ScaleSettings:DefaultToAutoMode"],   out bool am) ? am  : true;
@@ -315,6 +317,7 @@ namespace AutoWeighbridgeSystem.ViewModels
                 scale["StabilityDelta"]      = ScaleStabilityDelta;
                 scale["RfidCooldownSeconds"]  = ScaleRfidCooldown;
                 scale["QueueTimeoutSeconds"]  = ScaleQueueTimeout;
+                scale["RegistrationQueueTimeoutSeconds"] = RegistrationQueueTimeout;
                 scale["HardwareWatchdogSeconds"] = ScaleWatchdog;
                 scale["BufferSize"]           = ScaleBufferSize;
                 scale["DefaultToAutoMode"]    = DefaultToAutoMode;

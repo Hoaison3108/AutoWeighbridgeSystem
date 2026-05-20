@@ -49,7 +49,7 @@ AutoWeighbridgeSystem/
 | `ConnectionStrings` | SQL Server Auth, Encrypt, TrustServerCertificate, Connect Timeout=5 |
 | `GeneralSettings` | StationName |
 | `CameraSettings` | IpAddress, RtspPort, Username, Password, RtspUrl |
-| `ScaleSettings` | Protocol, ComPort, BaudRate, DataBits, Parity, StopBits, MinWeightThreshold (200kg), StabilityDelta (50kg), BufferSize (10), RfidCooldownSeconds (3), QueueTimeoutSeconds (45), HardwareWatchdogSeconds (300), DefaultToAutoMode, DefaultToOnePassMode, RegistrationDefaultAutoMode |
+| `ScaleSettings` | Protocol, ComPort, BaudRate, DataBits, Parity, StopBits, MinWeightThreshold (200kg), StabilityDelta (50kg), BufferSize (10), RfidCooldownSeconds (3), QueueTimeoutSeconds (45), RegistrationQueueTimeoutSeconds (30), HardwareWatchdogSeconds (300), DefaultToAutoMode, DefaultToOnePassMode, RegistrationDefaultAutoMode |
 | `RelaySettings` | ComPort, BaudRate, DataBits, Parity, StopBits, AlarmDurationMs (1500) |
 | `SignalLightSettings` | ComPort, BaudRate, DataBits, Parity, StopBits, LightDurationMs (2000) |
 | `RfidSettings` | DriverType (SerialHf/HopelandSdk), ScaleIn/ScaleOut/Desk (ComPort, BaudRate, ReaderAddress — địa chỉ RS485, mặc định 1) |
@@ -200,17 +200,34 @@ Cầu nối giữa Hardware Events và Business Logic:
 
 ### DashboardSaveService (Singleton)
 Thực thi lệnh lưu phiếu từ Coordinator:
-- Validate → WeighingBusinessService.ProcessWeighingAsync → AlarmService.TriggerAlarmAsync
-- Trả về DashboardSaveResult(IsSuccess, Message, FinalWeight)
+- Validate ➔ WeighingBusinessService.ProcessWeighingAsync ➔ AlarmService.TriggerAlarmAsync
+- Trả về `DashboardSaveResult(IsSuccess, Message, FinalWeight, Ticket)` chứa đối tượng `WeighingTicket` vừa lưu.
+- **Cơ chế cập nhật UI dạng Local Push:** DashboardViewModel nhận đối tượng `WeighingTicket` từ kết quả lưu và cập nhật trực tiếp vào `ObservableCollection` trên RAM:
+  - *Nếu là Cân lần 1:* Chèn phiếu mới lên đầu danh sách (`Insert(0, ticket)`) và tăng số lượng vé cân trong ngày (`TodayTicketCount++`).
+  - *Nếu là Cân lần 2:* Tìm và cập nhật đè phần tử cũ bằng phần tử mới trên RAM để kích hoạt WPF DataGrid vẽ lại dòng dữ liệu tương ứng.
+  - *Nếu hủy phiếu:* Cập nhật thuộc tính hủy cục bộ và trừ số lượng vé trong ngày (`TodayTicketCount--`).
+  - *Hiệu quả:* Giảm hoàn toàn độ trễ I/O từ việc đếm `COUNT` và truy vấn danh sách xe vừa cân từ SQL Server, giao diện phản hồi lập tức (0ms).
+  - *Cơ chế hiệu chuẩn định kỳ (Periodic Calibration):* Thiết lập một `System.Threading.Timer` chạy ngầm định kỳ 10 phút một lần để tự động nạp lại danh sách vé từ Database nhằm đảm bảo tính đồng bộ tuyệt đối, triệt tiêu mọi sai lệch tích lũy.
+  - *Cơ chế đồng bộ khi chuyển tab (Tab Navigation Sync):* Tự động gọi tải lại danh sách vé và số lượng vé từ Database bất cứ khi nào người dùng thực hiện chuyển tab điều hướng quay trở lại màn hình Dashboard.
 
 ### BackgroundAutomationService (Singleton, IDisposable)
 Chạy ngầm 24/7 bất kể View nào đang hiển thị:
 - **Cân tự động:** lắng nghe Coordinator.AutoSaveRequested → ExecuteSaveAsync → hiện toast nếu không ở Dashboard
-- **Đăng ký bì tự động:** lắng nghe RfidMultiService.CardRead (Desk) → nếu xe đã đăng ký và cân ổn định → cập nhật TareWeight. Cơ chế kích chuông báo hiệu được thiết kế dưới dạng bất đồng bộ hoàn toàn (fire-and-forget), đảm bảo giao diện người dùng (UI) và Toast phản hồi tức thời (0ms) mà không bị giữ trễ bởi 1.5 giây thời lượng còi kêu.
+- **Đăng ký bì tự động:** lắng nghe RfidMultiService.CardRead (Desk) → nếu xe đã đăng ký ➔ đưa vào hàng chờ bì tự động `PendingTareVehicleData` và kích hoạt đếm ngược timeout (cấu hình qua `RegistrationQueueTimeoutSeconds`, mặc định 30 giây). Khi quẹt thẻ Desk thành công, hệ thống lập tức kích hoạt đèn tín hiệu nhấp nháy báo nhận thẻ (chạy bất đồng bộ hoàn toàn qua `SignalLightService`). Khi xe lên cân và cân ổn định ➔ tự động cập nhật TareWeight vào CSDL và kích chuông báo hiệu. Nếu xe đi xuống cân trước khi ổn định hoặc quá thời hạn timeout ➔ tự động hủy hàng chờ. Cơ chế kích chuông báo hiệu và đèn tín hiệu được thiết kế dưới dạng bất đồng bộ hoàn toàn (fire-and-forget), đảm bảo giao diện người dùng (UI) và Toast phản hồi tức thời (0ms) mà không bị giữ trễ bởi thời lượng kích hoạt phần cứng vật lý.
 
 ### RfidBusinessService (Singleton)
-- ProcessRawCardAsync: clean card ID → tra DB → trả RfidProcessResult(IsSuccess, IsNewCard, ExistingVehicle)
-- UpdateVehicleTareWeightAsync: cập nhật TareWeight vào DB
+- **Cơ chế Cache RAM (In-Memory Cache):** Nạp toàn bộ danh sách xe hợp lệ có mã thẻ RFID vào RAM (`_rfidCache` Dictionary) khi khởi chạy hệ thống để tối ưu hóa tra cứu với độ phức tạp $O(1)$.
+- **ProcessRawCardAsync:** Nhận diện và lọc mã thẻ RFID ➔ Tra cứu trực tiếp từ bộ nhớ đệm RAM thay vì truy vấn SQL Server ➔ Phản hồi tức thời (gần như 0ms).
+- **Cơ chế đồng bộ (Cache Invalidation):** Tự động gọi `ReloadCache()` để làm mới dữ liệu đệm RAM ngay khi có các thao tác cập nhật xe ở tab Đăng ký xe, Đăng ký nhanh tại Dashboard, hoặc khi hệ thống tự động ghi nhận TareWeight ngầm.
+- **UpdateVehicleTareWeightAsync:** Cập nhật TareWeight vào DB và đồng bộ lại bộ nhớ đệm.
+
+### Tối ưu hóa Database & EF Core
+- **Tạo chỉ mục vật lý (Database Indexing):**
+  - Chỉ mục lọc `IX_WeighingTickets_LicensePlate_Pending` (Filtered Index): Được tạo trên bảng `WeighingTickets` cho cột `LicensePlate` với điều kiện lọc `TimeOut IS NULL AND IsVoid = 0`. Giúp tối ưu hóa tốc độ tìm kiếm phiếu treo khi cân lần 2 xuống dưới 1ms.
+  - Chỉ mục sắp xếp `IX_WeighingTickets_TimeIn_Dashboard`: Được tạo trên cột `TimeIn DESC` kèm theo mệnh đề `INCLUDE` chứa các thuộc tính hiển thị Dashboard, giúp tối ưu hóa tốc độ tải DataGrid.
+- **Tối ưu hóa Change Tracker (EF Core .AsNoTracking()):**
+  - Bổ sung thuộc tính `.AsNoTracking()` vào các truy vấn đọc dữ liệu thô, nạp danh mục hoặc kiểm tra trùng lặp: nạp bộ đệm RAM Cache xe (`RfidBusinessService`), kiểm tra xe đã tồn tại (`VehicleRegistrationViewModel`), khách hàng (`CustomerViewModel`), và sản phẩm (`ProductViewModel`).
+  - Giúp bỏ qua bước theo dõi trạng thái đối tượng của Change Tracker, tiết kiệm tài nguyên CPU/RAM cho ứng dụng trạm cân.
 
 ### GoogleSheetsExportService (Singleton)
 - OAuth2 Service Account (credentials.json)
@@ -253,11 +270,11 @@ Chạy ngầm 24/7 bất kể View nào đang hiển thị:
 - **Tối ưu hóa hiển thị đèn UHF (IsRfidScanning Visual Hold):** Để giải quyết vấn đề nhận diện thẻ cực nhanh (chỉ từ 10-50ms) khiến mắt người không kịp thấy đèn UHF chuyển màu xanh lá trước khi ngắt sóng và trở lại màu xám, `DashboardViewModel` áp dụng cơ chế giữ trạng thái sáng tối thiểu 1.5 giây (1500ms) thông qua một Timer bất đồng bộ. Việc giữ trạng thái này hoàn toàn là về mặt hiển thị (UI/UX) và không làm ảnh hưởng đến thời gian ngủ của anten vật lý thực tế (anten vẫn được ngắt sóng ngay lập tức trong dịch vụ phần cứng để chống đọc trùng).
 
 ### SettingsViewModel (Singleton)
-**Full hardware config:** Scale, Relay, SignalLight, RFID (3 đầu đọc), Camera, DB, Google Sheets, Users
+Full hardware config: Scale, Relay, SignalLight, RFID (3 đầu đọc), Camera, DB, Google Sheets, Users
 
 **Commands:** SaveSystemConfigAsync, RefreshComPorts, BackupDatabaseAsync, DiscoverServersAsync, BuildConnectionString, TestConnectionAsync, LoadUsersAsync
 
-**SaveSystemConfigAsync:** ghi appsettings.json (atomic: .tmp → rename), tự động đồng bộ về project source trong Debug, sau đó ReinitializeHardwareAsync (Scale + RFID không cần restart app)
+**SaveSystemConfigAsync:** ghi appsettings.json (atomic: .tmp → rename), tự động đồng bộ về project source trong Debug, sau đó ReinitializeHardwareAsync (Scale + RFID không cần restart app). Quản lý cấu hình thời gian chờ đăng ký bì `RegistrationQueueTimeout` hiển thị trực tiếp lên tab cấu hình.
 
 **RFID Properties:** `RfidInPort/BaudRate/DataBits/Parity/StopBits/Address`, `RfidOutPort/.../Address`, `RfidDeskPort/.../Address`, `RfidDriverType` — mỗi đầu đọc có thêm trường `Address` (địa chỉ RS485, mặc định 1) được lưu vào và đọc từ `appsettings.json`.
 
@@ -376,6 +393,17 @@ Manual: WeighingHistory → nút Sync
     → SyncDailyTicketsAsync
 ```
 
+### Đăng Ký Bì Tự Động (Desk Registration Mode)
+```
+Xe tiến gần bàn Desk (quẹt thẻ UHF từ xa) → RfidMultiService.CardRead (Desk)
+    → BackgroundAutomationService nhận diện thẻ hợp lệ
+    → Đưa xe vào hàng chờ tạm thời PendingTareVehicle
+    → Bắt đầu Timer đếm ngược (mặc định 30s), UI hiển thị thông báo chờ xe lên cân
+    → Xe đi lên cân → ScaleService.WeightChanged
+    → Nếu cân ổn định và có xe trên cân → Lưu bì tự động vào DB, kích còi, giải phóng hàng chờ
+    → Nếu xe đi xuống cân trước khi ổn định hoặc hết 30s → Hủy hàng chờ, cập nhật UI thông báo hủy
+```
+
 ---
 
 ## 11. KHỞI ĐỘNG & SHUTDOWN
@@ -466,5 +494,6 @@ IRfidReaderDriver: `Open(port, baud, readerAddress=1)`, `Close()`, `Dispose()`, 
 - **StabilityDelta:** 50 kg
 - **RfidCooldown:** 3 giây
 - **QueueTimeout:** 45 giây
+- **RegistrationQueueTimeout:** 30 giây
 - **HardwareWatchdog:** 300 giây (5 phút)
 - **Google Sheets:** SpreadsheetId = `1ZDkgRpN4HTbmgSPn1b0cS_tNIQDszdc43_xwIh1U02c`, Sheet = `Weighbridge_data`

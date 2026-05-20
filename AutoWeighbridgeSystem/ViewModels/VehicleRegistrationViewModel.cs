@@ -100,7 +100,7 @@ namespace AutoWeighbridgeSystem.ViewModels
             _rfidService.SetDeskReaderActive(shouldBeActive);
         }
 
-        private void OnBackgroundDataChanged(string message) => _ = LoadDataAsync();
+        private void OnBackgroundDataChanged(string message, WeighingTicket? ticket) => _ = LoadDataAsync();
 
         partial void OnSearchTextChanged(string value) => RegisteredVehiclesView.Refresh();
 
@@ -210,7 +210,7 @@ namespace AutoWeighbridgeSystem.ViewModels
                 using var db = _dbContextFactory.CreateDbContext();
                 if (!IsEditMode)
                 {
-                    var existing = await db.Vehicles.IgnoreQueryFilters().FirstOrDefaultAsync(v => v.LicensePlate == NewVehicle.LicensePlate && v.CustomerId == NewVehicle.CustomerId);
+                    var existing = await db.Vehicles.IgnoreQueryFilters().AsNoTracking().FirstOrDefaultAsync(v => v.LicensePlate == NewVehicle.LicensePlate && v.CustomerId == NewVehicle.CustomerId);
                     if (existing != null) { _notificationService.ShowWarning("Xe đã tồn tại."); return; }
                     db.Vehicles.Add(NewVehicle);
                 }
@@ -227,6 +227,7 @@ namespace AutoWeighbridgeSystem.ViewModels
                 }
 
                 await db.SaveChangesAsync();
+                _rfidBusiness.ReloadCache(); // Làm mới bộ nhớ đệm RFID
                 await LoadDataAsync();
                 ClearForm();
             }
@@ -239,7 +240,7 @@ namespace AutoWeighbridgeSystem.ViewModels
             if (NewVehicle.VehicleId == 0 || !_notificationService.Confirm(UiText.Messages.VehicleDeleteConfirm, UiText.Titles.Confirm)) return;
             using var db = _dbContextFactory.CreateDbContext();
             var v = await db.Vehicles.FindAsync(NewVehicle.VehicleId);
-            if (v != null) { v.IsDeleted = true; db.Vehicles.Update(v); await db.SaveChangesAsync(); await LoadDataAsync(); ClearForm(); }
+            if (v != null) { v.IsDeleted = true; db.Vehicles.Update(v); await db.SaveChangesAsync(); _rfidBusiness.ReloadCache(); await LoadDataAsync(); ClearForm(); }
         }
 
         [RelayCommand] private async Task TriggerManualAlarmAsync() => await _alarmService.TriggerAlarmAsync();

@@ -162,6 +162,7 @@ namespace AutoWeighbridgeSystem.Services
 
                     result.IsSuccess = true;
                     result.IsFirstWeighing = true;
+                    result.Ticket = newTicket; // Gán thực thể cân lần 1
                     result.Message = $"CÂN VÀO THÀNH CÔNG: {licensePlate}";
                 }
                 else
@@ -187,6 +188,7 @@ namespace AutoWeighbridgeSystem.Services
 
                     result.IsSuccess = true;
                     result.IsFirstWeighing = false;
+                    result.Ticket = openTicket; // Gán thực thể cân lần 2
                     result.Message = $"XUẤT HÀNG THÀNH CÔNG: {openTicket.NetWeight:N0} KG";
                 }
             }

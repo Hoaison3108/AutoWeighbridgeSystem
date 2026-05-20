@@ -17,16 +17,19 @@ namespace AutoWeighbridgeSystem.ViewModels
         private readonly IDbContextFactory<AppDbContext> _dbContextFactory;
         private readonly IUserNotificationService _notificationService;
         private readonly ScaleService _scaleService;
+        private readonly RfidBusinessService _rfidBusiness;
 
         public QuickVehicleRegisterViewModel(
             string licensePlate, 
             IDbContextFactory<AppDbContext> dbContextFactory,
             IUserNotificationService notificationService,
-            ScaleService scaleService)
+            ScaleService scaleService,
+            RfidBusinessService rfidBusiness)
         {
             _dbContextFactory = dbContextFactory;
             _notificationService = notificationService;
             _scaleService = scaleService;
+            _rfidBusiness = rfidBusiness;
 
             LicensePlate = licensePlate;
             TareWeight = null; // Cho phép bỏ trống nếu xe có hàng
@@ -137,6 +140,7 @@ namespace AutoWeighbridgeSystem.ViewModels
                 }
 
                 await db.SaveChangesAsync();
+                _rfidBusiness.ReloadCache(); // Làm mới bộ nhớ đệm RFID
 
                 IsRegisteredAndSaved = true;
                 CloseAction?.Invoke();

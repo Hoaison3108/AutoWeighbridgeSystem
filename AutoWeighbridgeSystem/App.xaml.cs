@@ -245,7 +245,8 @@ namespace AutoWeighbridgeSystem
                     licensePlate,
                     sp.GetRequiredService<Microsoft.EntityFrameworkCore.IDbContextFactory<Data.AppDbContext>>(),
                     sp.GetRequiredService<IUserNotificationService>(),
-                    sp.GetRequiredService<ScaleService>()));
+                    sp.GetRequiredService<ScaleService>(),
+                    sp.GetRequiredService<RfidBusinessService>()));
 
             services.AddSingleton<VehicleRegistrationViewModel>();
             services.AddTransient<ManualTicketViewModel>();

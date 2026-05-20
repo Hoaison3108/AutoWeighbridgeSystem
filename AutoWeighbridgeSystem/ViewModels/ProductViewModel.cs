@@ -117,6 +117,7 @@ namespace AutoWeighbridgeSystem.ViewModels
                 // Tìm kiếm bản ghi dựa trên Mã đã được chuẩn hóa
                 var existing = await db.Products
                     .IgnoreQueryFilters()
+                    .AsNoTracking()
                     .FirstOrDefaultAsync(p => p.ProductId == SelectedProduct.ProductId);
 
                 if (!IsEditMode) // --- CHẾ ĐỘ THÊM MỚI ---

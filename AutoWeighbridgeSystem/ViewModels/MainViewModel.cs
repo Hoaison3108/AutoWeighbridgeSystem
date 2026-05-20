@@ -121,6 +121,8 @@ namespace AutoWeighbridgeSystem.ViewModels
                 {
                     dbVm.LoadInitialDataAsync().FireAndForgetSafe(ex => 
                         _notificationService.LogError(ex, "Lỗi làm mới dữ liệu Dashboard"));
+                    dbVm.LoadRecentTicketsAsync().FireAndForgetSafe(ex => 
+                        _notificationService.LogError(ex, "Lỗi làm mới danh sách vé Dashboard"));
                 }
             }
         }

@@ -55,7 +55,7 @@ namespace AutoWeighbridgeSystem.Services
 
                 // Kích hoạt còi báo hiệu (fire-and-forget, lỗi không ảnh hưởng kết quả)
                 _ = _alarmService.TriggerAlarmAsync();
-                return DashboardSaveResult.Success(request.FinalWeight, result.Message);
+                return DashboardSaveResult.Success(request.FinalWeight, result.Message, result.Ticket);
             }
             catch (Exception ex)
             {
@@ -92,12 +92,16 @@ namespace AutoWeighbridgeSystem.Services
         /// <summary>Trọng lượng đã được lưu (dùng để hiển thị xác nhận).</summary>
         public decimal FinalWeight { get; init; }
 
+        /// <summary>Phiếu cân vừa được lưu thành công.</summary>
+        public WeighingTicket? Ticket { get; init; }
+
         /// <summary>Lưu thành công.</summary>
-        public static DashboardSaveResult Success(decimal finalWeight, string message) => new()
+        public static DashboardSaveResult Success(decimal finalWeight, string message, WeighingTicket? ticket) => new()
         {
             IsSuccess   = true,
             FinalWeight = finalWeight,
-            Message     = message
+            Message     = message,
+            Ticket      = ticket
         };
 
         /// <summary>Thất bại có lý do rõ ràng (có thể hiển thị cho người dùng).</summary>
