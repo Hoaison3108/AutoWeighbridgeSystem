@@ -28,7 +28,7 @@ namespace AutoWeighbridgeSystem.Services.RfidDrivers
         // =========================================================================
 
         /// <summary>Thời gian (ms) bỏ qua EPC trùng lặp — ngăn phát event liên tục.</summary>
-        private const int EpcCooldownMs = 3000;
+        private const int EpcCooldownMs = 2000;
 
         // =========================================================================
         // STATE

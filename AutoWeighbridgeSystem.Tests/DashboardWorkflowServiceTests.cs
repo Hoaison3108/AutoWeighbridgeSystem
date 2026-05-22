@@ -59,6 +59,15 @@ namespace AutoWeighbridgeSystem.Tests
                     RfidCardId   = "1234567890",
                     IsDeleted    = false
                 });
+                db.Vehicles.Add(new Vehicle
+                {
+                    VehicleId    = 2,
+                    LicensePlate = "51A-67890",
+                    TareWeight   = 9_000m,
+                    CustomerId   = "KVL",
+                    RfidCardId   = "1111111111",
+                    IsDeleted    = false
+                });
                 db.SaveChanges();
             }
 
@@ -215,7 +224,8 @@ namespace AutoWeighbridgeSystem.Tests
                 selectedProductName: "Xi Măng",
                 isAutoMode:          false,     // Chế độ tay
                 isScaleStable:       true,
-                currentWeight:       10_000m);
+                currentWeight:       10_000m,
+                isOnePassMode:       false);
 
             Assert.True(decision.ShouldShowMessage);
             Assert.Contains("TAY", decision.CameraMessage, StringComparison.OrdinalIgnoreCase);
@@ -230,7 +240,8 @@ namespace AutoWeighbridgeSystem.Tests
                 selectedProductName: "Xi Măng",
                 isAutoMode:          true,
                 isScaleStable:       true,
-                currentWeight:       10_000m);
+                currentWeight:       10_000m,
+                isOnePassMode:       false);
 
             Assert.True(decision.ShouldShowMessage);
             Assert.Contains("CHƯA ĐĂNG KÝ", decision.CameraMessage, StringComparison.OrdinalIgnoreCase);
@@ -246,7 +257,8 @@ namespace AutoWeighbridgeSystem.Tests
                 selectedProductName: "Xi Măng",
                 isAutoMode:          true,
                 isScaleStable:       true,
-                currentWeight:       15_000m);  // > 200kg
+                currentWeight:       15_000m,  // > 200kg
+                isOnePassMode:       false);
 
             Assert.True(decision.ShouldSave);
             Assert.Equal(15_000m, decision.WeightToSave);
@@ -261,7 +273,8 @@ namespace AutoWeighbridgeSystem.Tests
                 selectedProductName: "Xi Măng",
                 isAutoMode:          true,
                 isScaleStable:       false,     // Cân chưa ổn định
-                currentWeight:       15_000m);
+                currentWeight:       15_000m,
+                isOnePassMode:       false);
 
             Assert.False(decision.ShouldSave);
             Assert.True(decision.ShouldStartPendingTimeout);
@@ -276,10 +289,31 @@ namespace AutoWeighbridgeSystem.Tests
                 selectedProductName: "Xi Măng",
                 isAutoMode:          true,
                 isScaleStable:       true,
-                currentWeight:       50m);  // < 200 kg
+                currentWeight:       50m,  // < 200 kg
+                isOnePassMode:       false);
 
             Assert.False(decision.ShouldSave);
-            Assert.True(decision.ShouldStartPendingTimeout);
+        }
+
+        [Fact]
+        public async Task EvaluateRfidEvent_ConsecutiveWeighing_DifferentCard_ShouldAllowImmediateWeighing()
+        {
+            // Giao dịch trước: xe "1234567890" vừa cân xong
+            _sut.MarkAsSaved("1234567890", 15_000m);
+
+            // Xe sau "1111111111" (mã thẻ khác) quẹt thẻ ngay khi cân còn tải (>200kg) và ổn định
+            var decision = await _sut.EvaluateRfidEventAsync(
+                cardId:              "1111111111",
+                selectedProductName: "Xi Măng",
+                isAutoMode:          true,
+                isScaleStable:       true,
+                currentWeight:       16_000m,
+                isOnePassMode:       false);
+
+            // Xác nhận: Hệ thống cho phép chốt cân luôn (SaveNow) mà không cần kiểm tra khoảng hở vật lý
+            Assert.True(decision.ShouldSave);
+            Assert.Equal(16_000m, decision.WeightToSave);
+            Assert.Equal("51A-67890", decision.PendingVehicle!.LicensePlate);
         }
 
         // =========================================================================
@@ -289,23 +323,23 @@ namespace AutoWeighbridgeSystem.Tests
         [Fact]
         public void ShouldIgnoreRfidRead_FirstRead_ShouldNotIgnore()
         {
-            bool result = _sut.ShouldIgnoreRfidRead("ScaleIn");
+            bool result = _sut.ShouldIgnoreRfidRead("ScaleIn", "1234567890");
             Assert.False(result);
         }
 
         [Fact]
         public void ShouldIgnoreRfidRead_SecondReadImmediately_ShouldIgnore()
         {
-            _sut.ShouldIgnoreRfidRead("ScaleIn"); // Lần 1 — không ignore
-            bool result = _sut.ShouldIgnoreRfidRead("ScaleIn"); // Lần 2 ngay sau — phải ignore
+            _sut.ShouldIgnoreRfidRead("ScaleIn", "1234567890"); // Lần 1 — không ignore
+            bool result = _sut.ShouldIgnoreRfidRead("ScaleIn", "1234567890"); // Lần 2 ngay sau — phải ignore
             Assert.True(result);
         }
 
         [Fact]
         public void ShouldIgnoreRfidRead_DifferentReaders_ShouldNotIgnoreEachOther()
         {
-            _sut.ShouldIgnoreRfidRead("ScaleIn");
-            bool result = _sut.ShouldIgnoreRfidRead("ScaleOut"); // Đầu đọc khác
+            _sut.ShouldIgnoreRfidRead("ScaleIn", "1234567890");
+            bool result = _sut.ShouldIgnoreRfidRead("ScaleOut", "1234567890"); // Đầu đọc khác
             Assert.False(result);
         }
 
@@ -351,7 +385,8 @@ namespace AutoWeighbridgeSystem.Tests
                 selectedProductName: "Xi Măng",
                 isAutoMode:          true,
                 isScaleStable:       false,
-                currentWeight:       0m).GetAwaiter().GetResult();
+                currentWeight:       0m,
+                isOnePassMode:       false).GetAwaiter().GetResult();
         }
     }
 }

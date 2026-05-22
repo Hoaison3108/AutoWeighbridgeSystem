@@ -198,7 +198,12 @@ namespace AutoWeighbridgeSystem.Services
         {
             _hardwareWatchdog.StartPendingTimeout(
                 _queueTimeoutSeconds,
-                () => _dashboardWorkflow.ClearPendingData());
+                () =>
+                {
+                    _dashboardWorkflow.ClearPendingData();
+                    Log.Information("[COORDINATOR] Hết thời gian chờ xe lên cân -> Tắt sóng RFID.");
+                    _rfidService.SetAutoReadersActive(false);
+                });
         }
 
         /// <summary>Hủy bỏ pending timeout hiện tại (form vừa được reset).</summary>
@@ -321,16 +326,15 @@ namespace AutoWeighbridgeSystem.Services
                 _ = Task.Run(() => _signalLightService.TriggerLightAsync());
             }
 
-            // Nhận được thẻ từ bất kỳ làn nào (kể cả Desk) -> tắt sóng ngay lập tức để ngủ theo yêu cầu
-            Log.Information("[COORDINATOR] Đã nhận mã thẻ từ {Role} -> Tạm tắt sóng UHF chờ xe tiếp theo.", readerRole);
-            _rfidService.SetAutoReadersActive(false);
+            // Nhận được thẻ từ bất kỳ làn nào (kể cả Desk) -> Duy trì sóng theo cơ chế Tắt sóng mềm (Soft Pause)
+            Log.Information("[COORDINATOR] Đã nhận mã thẻ từ {Role} -> Sóng UHF tiếp tục duy trì cho đến khi lưu thành công hoặc timeout.", readerRole);
 
             Application.Current?.Dispatcher.InvokeAsync(async () =>
             {
                 try
                 {
                     // Bộ lọc chống đọc trùng (cooldown)
-                    if (_dashboardWorkflow.ShouldIgnoreRfidRead(readerRole)) return;
+                    if (_dashboardWorkflow.ShouldIgnoreRfidRead(readerRole, cardId)) return;
 
                     // Đầu đọc tại bàn (Desk) không tham gia vào luồng cân tự động và không kích đèn báo quẹt
                     if (readerRole == ReaderRoles.Desk) return;

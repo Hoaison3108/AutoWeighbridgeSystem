@@ -1,6 +1,6 @@
 # AutoWeighbridgeSystem — Đặc Tả Hệ Thống
 
-> **Phiên bản:** V2.3.7 | **Cập nhật:** 2026-05-20
+> **Phiên bản:** V2.3.8 | **Cập nhật:** 2026-05-22
 > **Công ty:** Khoáng Sản Rạng Đông | **Nền tảng:** WPF .NET 8 / x86
 
 > [!IMPORTANT]
@@ -444,7 +444,7 @@ ScaleProtocolFactory: Create(protocolName) → trả đúng implementation
 | Driver | Phần cứng | Giao tiếp |
 |---|---|---|
 | SerialHfReaderDriver | Đầu đọc HF 13.56MHz serial | SerialPort, parse frame ASCII. Tham số `readerAddress` được nhận nhưng bỏ qua. |
-| HopelandSdkDriver | Đầu đọc UHF Hopeland (S130L, 1 anten, RS485) | RFIDReaderAPI.dll native x86. Kết nối ưu tiên RS485 (`Create485Conn` với param `ReaderAddress:COM:Baud`). Nếu RS485 thất bại, fallback về RS232 (`CreateSerialConn`). Địa chỉ RS485 mặc định = 1, cấu hình qua `appsettings.json → RfidSettings:ScaleIn:ReaderAddress`. Xử lý callback sự kiện qua cả `OutPutTags` và `EventUpload` (implement `IAsynchronousMessage` + `IAsynBarCodeMessage`). Quét Ăng-ten vật lý duy nhất `eAntennaNo._1`. Hoạt động ở BaudRate 115200. |
+| HopelandSdkDriver | Đầu đọc UHF Hopeland (S130L, 1 anten, RS485, khoảng cách đọc 1m) | RFIDReaderAPI.dll native x86. Kết nối ưu tiên RS485 (`Create485Conn` với param `ReaderAddress:COM:Baud`). Nếu RS485 thất bại, fallback về RS232 (`CreateSerialConn`). Địa chỉ RS485 mặc định = 1, cấu hình qua `appsettings.json → RfidSettings:ScaleIn:ReaderAddress`. Xử lý callback sự kiện qua cả `OutPutTags` và `EventUpload` (implement `IAsynchronousMessage` + `IAsynBarCodeMessage`). Quét Ăng-ten vật lý duy nhất `eAntennaNo._1`. Hoạt động ở BaudRate 115200. |
 
 IRfidReaderDriver: `Open(port, baud, readerAddress=1)`, `Close()`, `Dispose()`, `ResumeReading()`, `PauseReading()`, `CardDetected` event, `Disconnected` event
 
@@ -489,7 +489,7 @@ IRfidReaderDriver: `Open(port, baud, readerAddress=1)`, `Close()`, `Dispose()`, 
 
 - **Đầu cân:** Vishay VT220, COM4, 2400 baud, 7 data bits, Even parity, 1 stop bit
 - **Camera:** Hikvision, RTSP `rtsp://admin:***@192.168.22.189:554/Streaming/Channels/101`
-- **RFID đầu đọc UHF:** Hopeland S130L, **COM7** (USB-to-RS485 Waveshare), 115200 baud, **ReaderAddress = 1** (cấu hình khớp với ConnID `1:COM7:115200` trong phần mềm hãng Hopeland Demo)
+- **RFID đầu đọc UHF:** Hopeland S130L, **COM7** (USB-to-RS485 Waveshare), 115200 baud, **ReaderAddress = 1** (cấu hình khớp với ConnID `1:COM7:115200` trong phần mềm hãng Hopeland Demo), **khoảng cách đọc cấu hình ở mức 1m** để tránh đọc trùng thẻ của xe phía sau.
 - **MinWeightThreshold:** 200 kg
 - **StabilityDelta:** 50 kg
 - **RfidCooldown:** 3 giây
@@ -501,6 +501,15 @@ IRfidReaderDriver: `Open(port, baud, readerAddress=1)`, `Close()`, `Dispose()`, 
 ---
 
 ## 18. LỊCH SỬ PHIÊN BẢN (CHANGELOG)
+
+### Phiên bản V2.3.8 (Cập nhật ngày 2026-05-22)
+* **Loại bỏ cơ chế kiểm tra khoảng hở vật lý giữa hai xe nối đuôi (`_wasUnstableSinceLastSave`):**
+  * Cho phép cân nối đuôi siêu tốc: Chỉ cần xe sau có mã thẻ khác hoàn toàn xe trước (`tagId != _lastSavedTagId`), hệ thống sẽ cho phép chốt cân luôn khi cân ổn định mà không cần kiểm tra nhịp dao động về 0 hay rung lắc trung gian giữa hai xe.
+* **Cải tiến bộ lọc chống đọc trùng thẻ UHF/HF:**
+  * Thay đổi cơ chế cooldown của `ShouldIgnoreRfidRead` từ lưu trữ theo `readerRole` sang kết hợp `{readerRole}_{cardId}`, ngăn việc quẹt thẻ của xe này làm ảnh hưởng đến thời gian phản hồi/quẹt của xe khác.
+  * Thêm bộ lọc trùng ngầm trong `EvaluateRfidEventAsync` để tự động bỏ qua (im lặng) khi nhận được các tín hiệu quét trùng lặp từ cùng một thẻ của xe đang trong hàng chờ (`Pending`).
+* **Cập nhật đặc tả khoảng cách đọc UHF:**
+  * Quy định cấu hình phần cứng khoảng cách đọc UHF đầu đọc Hopeland S130L ở mức 1m để tránh hiện tượng nhận diện thẻ quá xa của xe tiếp theo.
 
 ### Phiên bản V2.3.7 (Cập nhật ngày 2026-05-20)
 * **Khắc phục lỗi trạng thái khởi đầu Desk Reader:**

@@ -39,7 +39,6 @@ namespace AutoWeighbridgeSystem.Services
         public bool HasPendingVehicle { get; private set; }
 
         private string? _lastSavedTagId; // Lưu mã thẻ của xe vừa cân xong để phục vụ nghiệp vụ CÂN NỐI ĐUÔI THÔNG MINH
-        private bool _wasUnstableSinceLastSave = false; // Đánh dấu khoảng hở (rung động) vật lý giữa 2 xe nối đuôi
 
         public DashboardWorkflowService(IConfiguration configuration, RfidBusinessService rfidBusiness)
         {
@@ -61,12 +60,13 @@ namespace AutoWeighbridgeSystem.Services
         /// </summary>
         /// <param name="readerRole">Vai trò đầu đọc (ScaleIn, ScaleOut, Desk).</param>
         /// <returns><c>true</c> nếu nên bỏ qua lần đọc này.</returns>
-        public bool ShouldIgnoreRfidRead(string readerRole)
+        public bool ShouldIgnoreRfidRead(string readerRole, string cardId)
         {
-            if (_rfidCooldowns.TryGetValue(readerRole, out DateTime lastRead))
+            string key = $"{readerRole}_{cardId}";
+            if (_rfidCooldowns.TryGetValue(key, out DateTime lastRead))
                 if ((DateTime.Now - lastRead).TotalSeconds < _rfidCooldownSeconds) return true;
 
-            _rfidCooldowns[readerRole] = DateTime.Now;
+            _rfidCooldowns[key] = DateTime.Now;
             return false;
         }
 
@@ -136,7 +136,6 @@ namespace AutoWeighbridgeSystem.Services
                 {
                     _lastSavedWeight = 0; // Reset bộ nhớ tải trọng
                     _lastSavedTagId = null; // Xóa mã thẻ cũ để sẵn sàng cho chu kỳ CÂN NỐI ĐUÔI tiếp theo
-                    _wasUnstableSinceLastSave = true; // Bàn cân trống hoàn toàn
 
                     if (HasPendingVehicle && !isWeightLocked)
                     {
@@ -147,13 +146,6 @@ namespace AutoWeighbridgeSystem.Services
                     return ScaleWorkflowDecision.None();
                 }
 
-                // 2. THEO DÕI BIẾN ĐỘNG VẬT LÝ (GAP DETECTION)
-                // Nếu cân đang rung động -> Dấu hiệu xe cũ đang ra hoặc xe mới đang vào (Khoảng hở nối đuôi).
-                if (!isStable)
-                {
-                    _wasUnstableSinceLastSave = true;
-                }
- 
                 if (isAutoMode && isStable && HasPendingVehicle && !isProcessingSave && !isWeightLocked)
                 {
                     var pending = new PendingVehicleData(
@@ -193,7 +185,6 @@ namespace AutoWeighbridgeSystem.Services
             {
                 _lastSavedTagId = tagId;
                 _lastSavedWeight = weight;
-                _wasUnstableSinceLastSave = false; // Bắt đầu theo dõi rung động cho xe tiếp theo
                 ClearPendingData();
             }
         }
@@ -227,6 +218,12 @@ namespace AutoWeighbridgeSystem.Services
             {
                 var tagId = rfidResult.CleanCardId;
 
+                // Nếu đang có xe chờ và thẻ vừa đọc trùng với thẻ của xe đang chờ -> Im lặng bỏ qua
+                if (HasPendingVehicle && tagId == _pendingRfidTagId)
+                {
+                    return RfidWorkflowDecision.None();
+                }
+
                 // 3. LOGIC CÂN NỐI ĐUÔI THÔNG MINH (Xử lý khi bàn cân vẫn đang có tải trọng)
                 if (currentWeight >= MinWeightThreshold)
                 {
@@ -234,12 +231,6 @@ namespace AutoWeighbridgeSystem.Services
                     if (tagId == _lastSavedTagId)
                     {
                         return RfidWorkflowDecision.Message("THẺ VỪA CÂN XONG - YÊU CẦU XE RA KHỎI CÂN!");
-                    }
-
-                    // B. Kiểm tra khoảng hở vật lý: Phải có nhịp rung động (unstable) thì mới coi là xe mới
-                    if (!_wasUnstableSinceLastSave)
-                    {
-                        return RfidWorkflowDecision.Message("CHƯA CÓ KHOẢNG HỞ - YÊU CẦU XE TÁCH NHAU RA!");
                     }
                 }
 
@@ -358,6 +349,9 @@ namespace AutoWeighbridgeSystem.Services
 
         /// <summary>Thông tin xe (dùng khi <see cref="ShouldSave"/> = true).</summary>
         public PendingVehicleData? PendingVehicle { get; init; }
+
+        /// <summary>Không thực hiện hành động gì (im lặng bỏ qua).</summary>
+        public static RfidWorkflowDecision None() => new();
 
         /// <summary>Chỉ hiển thị thông báo ngắn (thẻ chưa đăng ký, chế độ tay, ...).</summary>
         public static RfidWorkflowDecision Message(string message) => new()
