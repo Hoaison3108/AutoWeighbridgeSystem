@@ -1,9 +1,9 @@
 using System;
 using System.IO;
+using System.Windows;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using AutoWeighbridgeSystem.Services;
-using System.Windows;
 
 namespace AutoWeighbridgeSystem.ViewModels
 {
@@ -18,6 +18,10 @@ namespace AutoWeighbridgeSystem.ViewModels
         [ObservableProperty] private string _remainingDays = string.Empty;
         [ObservableProperty] private string _licenseStatus = string.Empty;
         [ObservableProperty] private string _customerName = "Chưa đăng ký";
+        [ObservableProperty] private string _stationCode = "KSRD-LTS-01";
+        [ObservableProperty] private string _tier = "EnterprisePro";
+        [ObservableProperty] private string _licenseKeyInput = string.Empty;
+        [ObservableProperty] private string _statusColor = "#00E676";
         [ObservableProperty] private bool _isAdmin;
 
         public LicenseViewModel(LicenseService licenseService, IUserNotificationService notificationService, AppSession appSession)
@@ -34,18 +38,79 @@ namespace AutoWeighbridgeSystem.ViewModels
         {
             HardwareId = _licenseService.MachineId;
             RemainingDays = _licenseService.GetRemainingDays();
-            
-            if (_licenseService.CurrentStatus == AutoWeighbridgeSystem.Services.LicenseStatus.Valid && _licenseService.CurrentLicense != null)
+
+            switch (_licenseService.CurrentStatus)
             {
-                ExpiryDate = _licenseService.CurrentLicense.ExpiryDate.ToString("dd/MM/yyyy");
-                CustomerName = _licenseService.CurrentLicense.CustomerName;
-                LicenseStatus = "ĐÃ KÍCH HOẠT";
-            }
-            else
-            {
-                ExpiryDate = "N/A";
-                CustomerName = "Chưa đăng ký";
-                LicenseStatus = "CHƯA KÍCH HOẠT / HẾT HẠN";
+                case AutoWeighbridgeSystem.Services.LicenseStatus.Valid:
+                    if (_licenseService.CurrentLicense != null)
+                    {
+                        ExpiryDate = _licenseService.CurrentLicense.IsPerpetual
+                            ? "Vĩnh viễn (Không thời hạn)"
+                            : _licenseService.CurrentLicense.ExpiryDate.ToString("dd/MM/yyyy HH:mm");
+                        CustomerName = _licenseService.CurrentLicense.CustomerName;
+                        StationCode = _licenseService.CurrentLicense.StationCode;
+                        Tier = _licenseService.CurrentLicense.Tier;
+                    }
+                    LicenseStatus = "ĐÃ KÍCH HOẠT CHÍNH THỨC";
+                    StatusColor = "#00E676";
+                    break;
+
+                case AutoWeighbridgeSystem.Services.LicenseStatus.TrialActive:
+                    ExpiryDate = _licenseService.CurrentLicense?.ExpiryDate.ToString("dd/MM/yyyy HH:mm") ?? "N/A";
+                    CustomerName = "DÙNG THỬ (7 NGÀY)";
+                    StationCode = "TRIAL-7D";
+                    Tier = "Dùng thử đánh giá hệ thống";
+                    LicenseStatus = "ĐANG DÙNG THỬ (7 NGÀY)";
+                    StatusColor = "#2196F3";
+                    break;
+
+                case AutoWeighbridgeSystem.Services.LicenseStatus.TrialExpired:
+                    ExpiryDate = "Đã hết hạn 7 ngày";
+                    CustomerName = "Chưa đăng ký";
+                    StationCode = "TRIAL-EXPIRED";
+                    Tier = "Hết hạn dùng thử";
+                    LicenseStatus = "HẾT HẠN DÙNG THỬ";
+                    StatusColor = "#FF5252";
+                    break;
+
+                case AutoWeighbridgeSystem.Services.LicenseStatus.Expired:
+                    ExpiryDate = _licenseService.CurrentLicense?.ExpiryDate.ToString("dd/MM/yyyy HH:mm") ?? "Đã hết hạn";
+                    CustomerName = _licenseService.CurrentLicense?.CustomerName ?? "Chưa đăng ký";
+                    StationCode = _licenseService.CurrentLicense?.StationCode ?? "--";
+                    Tier = _licenseService.CurrentLicense?.Tier ?? "--";
+                    LicenseStatus = "BẢN QUYỀN ĐÃ HẾT HẠN";
+                    StatusColor = "#FF5252";
+                    break;
+
+                case AutoWeighbridgeSystem.Services.LicenseStatus.ClockTampered:
+                    ExpiryDate = "Khóa an toàn";
+                    CustomerName = "CẢNH BÁO LÙI GIỜ HỆ THỐNG";
+                    StationCode = "CLOCK-TAMPER";
+                    Tier = "Khóa bảo vệ đồng hồ";
+                    LicenseStatus = "LỖI ĐỒNG HỒ WINDOWS";
+                    StatusColor = "#FF9800";
+                    break;
+
+                case AutoWeighbridgeSystem.Services.LicenseStatus.MachineMismatch:
+                    ExpiryDate = "N/A";
+                    CustomerName = "Chưa đăng ký";
+                    LicenseStatus = "MÃ MÁY KHÔNG KHỚP";
+                    StatusColor = "#FF5252";
+                    break;
+
+                case AutoWeighbridgeSystem.Services.LicenseStatus.InvalidSignature:
+                    ExpiryDate = "N/A";
+                    CustomerName = "Chưa đăng ký";
+                    LicenseStatus = "CHỮ KÝ BẢN QUYỀN KHÔNG HỢP LỆ";
+                    StatusColor = "#FF5252";
+                    break;
+
+                default:
+                    ExpiryDate = "N/A";
+                    CustomerName = "Chưa đăng ký";
+                    LicenseStatus = "CHƯA KÍCH HOẠT";
+                    StatusColor = "#888888";
+                    break;
             }
         }
 
@@ -53,7 +118,7 @@ namespace AutoWeighbridgeSystem.ViewModels
         private void CopyHardwareId()
         {
             Clipboard.SetText(HardwareId);
-            _notificationService.ShowInfo("Đã sao chép Mã máy vào bộ nhớ tạm.", "THÔNG BÁO");
+            _notificationService.ShowInfo("Đã sao chép Mã máy (HWID) vào bộ nhớ tạm.", "THÔNG BÁO");
         }
 
         [RelayCommand]
@@ -61,36 +126,44 @@ namespace AutoWeighbridgeSystem.ViewModels
         {
             var openFileDialog = new Microsoft.Win32.OpenFileDialog
             {
-                Filter = "License file (license.dat)|license.dat|All files (*.*)|*.*",
-                Title = "Chọn tệp bản quyền license.dat"
+                Filter = "Tệp bản quyền (*.lic;*.txt;*.dat)|*.lic;*.txt;*.dat|Tất cả tệp (*.*)|*.*",
+                Title = "Chọn tệp giấy phép bản quyền (*.lic)"
             };
 
             if (openFileDialog.ShowDialog() == true)
             {
-                string licensePath = openFileDialog.FileName;
-                string dir = Path.GetDirectoryName(licensePath) ?? "";
-                string keyPath = Path.Combine(dir, "key.dat");
-
-                if (!File.Exists(keyPath))
+                var result = _licenseService.ActivateFromFile(openFileDialog.FileName);
+                if (result.Success)
                 {
-                    _notificationService.ShowError("Không tìm thấy tệp key.dat trong cùng thư mục với file bản quyền.", "THIẾU FILE CHÌA KHÓA");
-                    return;
-                }
-
-                string scrambledKey = File.ReadAllText(keyPath).Trim();
-                string secretKey = _licenseService.Descramble(scrambledKey);
-                var status = _licenseService.ValidateLicenseFromFile(licensePath, secretKey);
-                
-                if (status == AutoWeighbridgeSystem.Services.LicenseStatus.Valid)
-                {
-                    _licenseService.ImportLicense(licensePath, keyPath);
                     RefreshLicenseInfo();
-                    _notificationService.ShowInfo("Kích hoạt bản quyền thành công! Hệ thống đã được mở khóa.", "THÀNH CÔNG");
+                    _notificationService.ShowInfo(result.Message, "THÀNH CÔNG");
                 }
                 else
                 {
-                    ShowErrorMessage(status);
+                    ShowErrorMessage(result.Status, result.Message);
                 }
+            }
+        }
+
+        [RelayCommand]
+        private void ActivateByKey()
+        {
+            if (string.IsNullOrWhiteSpace(LicenseKeyInput))
+            {
+                _notificationService.ShowWarning("Vui lòng dán chuỗi mã kích hoạt bản quyền (KSRD2...).", "CHƯA NHẬP MÃ");
+                return;
+            }
+
+            var result = _licenseService.ActivateFromKey(LicenseKeyInput);
+            if (result.Success)
+            {
+                LicenseKeyInput = string.Empty;
+                RefreshLicenseInfo();
+                _notificationService.ShowInfo(result.Message, "THÀNH CÔNG");
+            }
+            else
+            {
+                ShowErrorMessage(result.Status, result.Message);
             }
         }
 
@@ -98,47 +171,38 @@ namespace AutoWeighbridgeSystem.ViewModels
         private void DeactivateLicense()
         {
             bool confirm = _notificationService.Confirm(
-                "Bạn có chắc chắn muốn hủy bản quyền trên máy tính này không? \nThao tác này sẽ khóa các tính năng chính của hệ thống.",
+                "Bạn có chắc chắn muốn hủy bản quyền trên máy tính này không? \nThao tác này sẽ đưa hệ thống về trạng thái dùng thử hoặc khóa các tính năng chính.",
                 "XÁC NHẬN HỦY BẢN QUYỀN");
 
             if (confirm)
             {
                 try
                 {
-                    string appDir = AppDomain.CurrentDomain.BaseDirectory;
-                    string licensePath = Path.Combine(appDir, "license.dat");
-                    string keyPath = Path.Combine(appDir, "key.dat");
-
-                    if (File.Exists(licensePath)) File.Delete(licensePath);
-                    if (File.Exists(keyPath)) File.Delete(keyPath);
-
+                    _licenseService.DeactivateLicense();
                     RefreshLicenseInfo();
                     _notificationService.ShowWarning("Đã hủy bản quyền. Vui lòng kích hoạt lại để sử dụng.", "THÔNG BÁO");
                 }
                 catch (Exception ex)
                 {
-                    _notificationService.ShowError("Lỗi khi xóa file bản quyền: " + ex.Message);
+                    _notificationService.ShowError("Lỗi khi hủy bản quyền: " + ex.Message);
                 }
             }
         }
 
-        private void ShowErrorMessage(AutoWeighbridgeSystem.Services.LicenseStatus status)
+        private void ShowErrorMessage(AutoWeighbridgeSystem.Services.LicenseStatus status, string customMessage = "")
         {
-            switch (status)
+            string msg = !string.IsNullOrWhiteSpace(customMessage) ? customMessage : status switch
             {
-                case AutoWeighbridgeSystem.Services.LicenseStatus.NoLicense:
-                    _notificationService.ShowError("Tệp tin chọn không hợp lệ hoặc không tồn tại.", "LỖI FILE");
-                    break;
-                case AutoWeighbridgeSystem.Services.LicenseStatus.Expired:
-                    _notificationService.ShowError("Bản quyền này đã hết hạn sử dụng.", "HẾT HẠN");
-                    break;
-                case AutoWeighbridgeSystem.Services.LicenseStatus.MachineMismatch:
-                    _notificationService.ShowError("Mã máy trong tệp bản quyền không khớp với máy này.", "LỖI PHẦN CỨNG");
-                    break;
-                case AutoWeighbridgeSystem.Services.LicenseStatus.InvalidSignature:
-                    _notificationService.ShowError("Tệp bản quyền bị hỏng hoặc chữ ký không hợp lệ.", "LỖI TỆP");
-                    break;
-            }
+                AutoWeighbridgeSystem.Services.LicenseStatus.NoLicense => "Tệp tin chọn không hợp lệ hoặc không tồn tại.",
+                AutoWeighbridgeSystem.Services.LicenseStatus.Expired => "Bản quyền này đã hết hạn sử dụng.",
+                AutoWeighbridgeSystem.Services.LicenseStatus.TrialExpired => "Thời gian dùng thử 7 ngày đã kết thúc.",
+                AutoWeighbridgeSystem.Services.LicenseStatus.MachineMismatch => "Mã máy trong tệp bản quyền không khớp với máy này.",
+                AutoWeighbridgeSystem.Services.LicenseStatus.ClockTampered => "Phát hiện sai lệch đồng hồ hệ thống. Vui lòng đồng bộ lại giờ máy tính.",
+                AutoWeighbridgeSystem.Services.LicenseStatus.InvalidSignature => "Chữ ký số ECDSA P-256 không hợp lệ hoặc mã bản quyền đã bị từ chối.",
+                _ => "Xác thực bản quyền không thành công."
+            };
+
+            _notificationService.ShowError(msg, "LỖI BẢN QUYỀN");
         }
     }
 }

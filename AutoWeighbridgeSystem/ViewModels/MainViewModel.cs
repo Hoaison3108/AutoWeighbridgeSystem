@@ -34,7 +34,7 @@ namespace AutoWeighbridgeSystem.ViewModels
         public LicenseViewModel LicenseVm { get; }
         
         public NotificationManagerService NotificationManager => _notificationManager;
-        public bool IsLicenseValid => _licenseService.CurrentStatus == LicenseStatus.Valid;
+        public bool IsLicenseValid => _licenseService.CurrentStatus is LicenseStatus.Valid or LicenseStatus.TrialActive;
 
         // --- 4. CONSTRUCTOR ---
         public MainViewModel(

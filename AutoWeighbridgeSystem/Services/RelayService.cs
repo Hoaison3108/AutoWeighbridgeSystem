@@ -61,16 +61,32 @@ namespace AutoWeighbridgeSystem.Services
                 if (!EnsureOpenInternal(comPort, baudRate, parity, dataBits, stopBits))
                     throw new InvalidOperationException($"Không thể mở cổng {comPort}");
 
-                // 1. Xóa buffer rác và gửi lệnh Bật
-                _serialPort!.DiscardInBuffer();
-                _serialPort!.DiscardOutBuffer();
-                _serialPort!.Write(_relayOnCommand, 0, _relayOnCommand.Length);
-                Log.Debug("[RELAY] LCRelay -> Gửi lệnh Bật qua {ComPort}", comPort);
+                // 1. Gửi lệnh Bật với cơ chế Self-Healing nếu cổng bị đứt do xung nhiễu
+                try
+                {
+                    _serialPort!.DiscardInBuffer();
+                    _serialPort!.DiscardOutBuffer();
+                    _serialPort!.Write(_relayOnCommand, 0, _relayOnCommand.Length);
+                    Log.Debug("[RELAY] LCRelay -> Gửi lệnh Bật qua {ComPort}", comPort);
+                }
+                catch (Exception ex)
+                {
+                    Log.Warning(ex, "[RELAY] Cổng {ComPort} bị lỗi khi gửi lệnh Bật (có thể do xung nhiễu EMI). Đang thử phục hồi...", comPort);
+                    CloseInternal();
+                    await Task.Delay(300); // Chờ Windows OS dọn dẹp và re-enumerate lại cổng USB
+                    if (!EnsureOpenInternal(comPort, baudRate, parity, dataBits, stopBits))
+                        throw new InvalidOperationException($"Không thể phục hồi cổng {comPort} sau sự cố xung nhiễu.");
+
+                    _serialPort!.DiscardInBuffer();
+                    _serialPort!.DiscardOutBuffer();
+                    _serialPort!.Write(_relayOnCommand, 0, _relayOnCommand.Length);
+                    Log.Information("[RELAY] ✅ Phục hồi cổng {ComPort} thành công và đã gửi lại lệnh Bật.", comPort);
+                }
                 
                 // 2. Chờ đủ thời gian (Giữ khóa để đảm bảo tính tuần tự)
                 await Task.Delay(durationMs);
 
-                // 3. Gửi lệnh Tắt
+                // 3. Gửi lệnh Tắt với cơ chế phục hồi tự động
                 try
                 {
                     if (_serialPort != null && _serialPort.IsOpen)
@@ -81,19 +97,24 @@ namespace AutoWeighbridgeSystem.Services
                     else
                     {
                         Log.Warning("[RELAY] Cổng bị đóng trước khi gửi lệnh Tắt. Đang thử phục hồi...");
+                        CloseInternal();
+                        await Task.Delay(300);
                         if (EnsureOpenInternal(comPort, baudRate, parity, dataBits, stopBits))
                         {
                             _serialPort!.Write(_relayOffCommand, 0, _relayOffCommand.Length);
+                            Log.Information("[RELAY] ✅ Phục hồi cổng {ComPort} thành công và đã gửi lệnh Tắt an toàn.", comPort);
                         }
                     }
                 }
                 catch (Exception ex)
                 {
-                    Log.Warning(ex, "[RELAY] Lệnh Tắt thất bại. Thử lại lần cuối...");
-                    await Task.Delay(200); 
+                    Log.Warning(ex, "[RELAY] Lệnh Tắt thất bại do cổng bị ngắt. Đang đóng và tái kết nối để gửi lại...");
+                    CloseInternal();
+                    await Task.Delay(300); 
                     if (EnsureOpenInternal(comPort, baudRate, parity, dataBits, stopBits))
                     {
                         _serialPort!.Write(_relayOffCommand, 0, _relayOffCommand.Length);
+                        Log.Information("[RELAY] ✅ Phục hồi cổng {ComPort} lần 2 thành công và đã gửi lệnh Tắt an toàn.", comPort);
                     }
                 }
             }
@@ -164,7 +185,12 @@ namespace AutoWeighbridgeSystem.Services
             {
                 if (_serialPort != null)
                 {
-                    if (_serialPort.IsOpen) _serialPort.Close();
+                    if (_serialPort.IsOpen)
+                    {
+                        try { _serialPort.DiscardInBuffer(); } catch { }
+                        try { _serialPort.DiscardOutBuffer(); } catch { }
+                        _serialPort.Close();
+                    }
                     _serialPort.Dispose();
                 }
             }

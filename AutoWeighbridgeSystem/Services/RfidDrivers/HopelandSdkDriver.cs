@@ -42,6 +42,8 @@ namespace AutoWeighbridgeSystem.Services.RfidDrivers
 
         private volatile bool _disposed;
         private volatile bool _isReading;
+        private volatile bool _isHardwareInventoryActive;
+        private CancellationTokenSource? _heartbeatCts;
 
         /// <summary>Lưu thời điểm lần cuối phát event cho từng EPC.</summary>
         private readonly System.Collections.Concurrent.ConcurrentDictionary<string, DateTime> _epcCooldown = new();
@@ -92,8 +94,12 @@ namespace AutoWeighbridgeSystem.Services.RfidDrivers
             }
 
             _connId = connParam;
+            _isHardwareInventoryActive = false;
 
             Log.Information("[RFID-Hopeland] Đã kết nối thành công tại {ConnId}. (Trạng thái: Tạm dừng / Đợi lệnh quét)", _connId);
+
+            // Khởi động Watchdog Heartbeat 10 giây/lần để phát hiện treo firmware ngầm
+            StartHeartbeat();
         }
 
         /// <inheritdoc/>
@@ -105,35 +111,36 @@ namespace AutoWeighbridgeSystem.Services.RfidDrivers
         /// <inheritdoc/>
         public void ResumeReading()
         {
-            if (_isReading || string.IsNullOrEmpty(_connId)) return;
+            if (string.IsNullOrEmpty(_connId)) return;
 
-            // S130L là đầu đọc tích hợp chỉ có 1 ăng-ten vật lý ở cổng số 1
-            int result = RFIDReader._Tag6C.GetEPC(_connId, eAntennaNo._1, eReadType.Inventory);
-            if (result != 0)
+            // [SOFTWARE GATING] Chỉ gọi GetEPC kích hoạt sóng phần cứng 1 lần duy nhất
+            if (!_isHardwareInventoryActive)
             {
-                Log.Warning("[RFID-Hopeland] GetEPC trả về mã lỗi {Code} — Không thể bật đầu đọc.", result);
-                return;
+                // S130L là đầu đọc tích hợp chỉ có 1 ăng-ten vật lý ở cổng số 1
+                int result = RFIDReader._Tag6C.GetEPC(_connId, eAntennaNo._1, eReadType.Inventory);
+                if (result != 0)
+                {
+                    Log.Warning("[RFID-Hopeland] GetEPC trả về mã lỗi {Code} — Không thể bật sóng phần cứng.", result);
+                    return;
+                }
+
+                _isHardwareInventoryActive = true;
+                Log.Information("[RFID-Hopeland] Đã kích hoạt sóng phần cứng Inventory tại {ConnId}", _connId);
             }
 
             _isReading = true;
-            Log.Information("[RFID-Hopeland] BẬT SÓNG UHF (ResumeReading) tại {ConnId}", _connId);
+            Log.Information("[RFID-Hopeland] MỞ CỔNG PHẦN MỀM (ResumeReading - Software Gate Open) tại {ConnId}", _connId);
         }
 
         /// <inheritdoc/>
         public void PauseReading()
         {
-            if (!_isReading || string.IsNullOrEmpty(_connId)) return;
+            if (string.IsNullOrEmpty(_connId)) return;
 
-            try
-            {
-                RFIDReader._RFIDConfig.Stop(_connId);
-                _isReading = false;
-                Log.Information("[RFID-Hopeland] TẮT SÓNG UHF (PauseReading) tại {ConnId}", _connId);
-            }
-            catch (Exception ex)
-            {
-                Log.Warning("[RFID-Hopeland] Lỗi khi PauseReading: {Msg}", ex.Message);
-            }
+            // [SOFTWARE GATING] Chặn mềm bằng cờ _isReading trong bộ nhớ, tuyệt đối KHÔNG gọi Stop() xuống phần cứng
+            // Tránh spam lệnh qua RS485 làm tràn buffer và treo firmware đầu đọc Hopeland
+            _isReading = false;
+            Log.Information("[RFID-Hopeland] KHÓA CỔNG PHẦN MỀM (PauseReading - Software Gate Closed) tại {ConnId}", _connId);
         }
 
         // =========================================================================
@@ -217,6 +224,49 @@ namespace AutoWeighbridgeSystem.Services.RfidDrivers
         }
 
         // =========================================================================
+        // HEARTBEAT WATCHDOG
+        // =========================================================================
+
+        private void StartHeartbeat()
+        {
+            _heartbeatCts?.Cancel();
+            _heartbeatCts = new CancellationTokenSource();
+            var token = _heartbeatCts.Token;
+
+            System.Threading.Tasks.Task.Run(async () =>
+            {
+                while (!token.IsCancellationRequested && !_disposed)
+                {
+                    try
+                    {
+                        await System.Threading.Tasks.Task.Delay(TimeSpan.FromSeconds(10), token);
+                        if (token.IsCancellationRequested || _disposed) break;
+
+                        if (!string.IsNullOrEmpty(_connId))
+                        {
+                            bool alive = RFIDReader.CheckConnect(_connId);
+                            if (!alive)
+                            {
+                                Log.Warning("[RFID-Hopeland] ⚠️ Watchdog Heartbeat phát hiện mất kết nối hoặc firmware bị treo tại {ConnId}. Kích hoạt phục hồi...", _connId);
+                                string deadConn = _connId;
+                                _connId = null;
+                                _isHardwareInventoryActive = false;
+                                try { RFIDReader.CloseConn(deadConn); } catch { }
+                                Disconnected?.Invoke();
+                                break;
+                            }
+                        }
+                    }
+                    catch (OperationCanceledException) { break; }
+                    catch (Exception ex)
+                    {
+                        Log.Warning(ex, "[RFID-Hopeland] Lỗi trong vòng lặp Heartbeat tại {ConnId}", _connId);
+                    }
+                }
+            }, token);
+        }
+
+        // =========================================================================
         // CLEANUP
         // =========================================================================
 
@@ -224,10 +274,17 @@ namespace AutoWeighbridgeSystem.Services.RfidDrivers
         {
             try
             {
+                _heartbeatCts?.Cancel();
+                _heartbeatCts = null;
+
                 if (!string.IsNullOrEmpty(_connId))
                 {
-                    // Dừng đọc trước khi đóng kết nối
-                    try { RFIDReader._RFIDConfig.Stop(_connId); } catch { }
+                    // Dừng đọc trước khi đóng kết nối nếu phần cứng đang inventory
+                    if (_isHardwareInventoryActive)
+                    {
+                        try { RFIDReader._RFIDConfig.Stop(_connId); } catch { }
+                        _isHardwareInventoryActive = false;
+                    }
                     RFIDReader.CloseConn(_connId);
                     Log.Information("[RFID-Hopeland] Đã đóng kết nối {ConnId}", _connId);
                     _connId = null;

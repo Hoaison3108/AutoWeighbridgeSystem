@@ -59,7 +59,7 @@ namespace AutoWeighbridgeSystem.Services
         /// <summary>Trạng thái hiện tại: Các đầu đọc tự động (ScaleIn/ScaleOut) có đang được kích hoạt quét hay không.</summary>
         public bool IsAutoReadersActive { get; private set; } = false;
 
-        private static readonly int[] ReconnectDelaysSeconds = { 5, 5, 10, 30, 60 };
+        private static readonly int[] ReconnectDelaysSeconds = { 2, 5, 10, 30, 60 };
 
         // =========================================================================
         // PUBLIC API

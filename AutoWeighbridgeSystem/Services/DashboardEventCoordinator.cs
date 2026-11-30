@@ -30,7 +30,7 @@ namespace AutoWeighbridgeSystem.Services
         // CẤU HÌNH (đọc từ appsettings — tách ra khỏi ViewModel)
         // =========================================================================
         private int _queueTimeoutSeconds = 45;
-        private int _hardwareWatchdogSeconds = 300;
+        private int _hardwareWatchdogSeconds = 5;
 
         // =========================================================================
         // STATE DELEGATES — ViewModel cung cấp giá trị hiện tại qua Func<>
@@ -108,7 +108,7 @@ namespace AutoWeighbridgeSystem.Services
             if (int.TryParse(configuration["ScaleSettings:QueueTimeoutSeconds"], out int qt))
                 _queueTimeoutSeconds = qt;
             if (int.TryParse(configuration["ScaleSettings:HardwareWatchdogSeconds"], out int wd))
-                _hardwareWatchdogSeconds = wd;
+                _hardwareWatchdogSeconds = Math.Max(3, wd);
         }
 
         // =========================================================================
@@ -319,13 +319,6 @@ namespace AutoWeighbridgeSystem.Services
             Application.Current?.Dispatcher.BeginInvoke(() =>
                 HardwareStatusChanged?.Invoke(readerRole, HardwareConnectionStatus.Online));
 
-            // Kích hoạt đèn tín hiệu ngay khi nhận tín hiệu từ trạm cân (ScaleIn/ScaleOut)
-            // Fire-and-forget — không block luồng nhận RFID
-            if (readerRole == ReaderRoles.ScaleIn || readerRole == ReaderRoles.ScaleOut)
-            {
-                _ = Task.Run(() => _signalLightService.TriggerLightAsync());
-            }
-
             // Nhận được thẻ từ bất kỳ làn nào (kể cả Desk) -> Duy trì sóng theo cơ chế Tắt sóng mềm (Soft Pause)
             Log.Information("[COORDINATOR] Đã nhận mã thẻ từ {Role} -> Sóng UHF tiếp tục duy trì cho đến khi lưu thành công hoặc timeout.", readerRole);
 
@@ -333,11 +326,18 @@ namespace AutoWeighbridgeSystem.Services
             {
                 try
                 {
-                    // Bộ lọc chống đọc trùng (cooldown)
+                    // [PLAN-326] Bộ lọc chống đọc trùng, Active Card Session Lock và Zero-Crossing Lock
                     if (_dashboardWorkflow.ShouldIgnoreRfidRead(readerRole, cardId)) return;
 
                     // Đầu đọc tại bàn (Desk) không tham gia vào luồng cân tự động và không kích đèn báo quẹt
                     if (readerRole == ReaderRoles.Desk) return;
+
+                    // [PLAN-326] Kích hoạt đèn tín hiệu ngay khi nhận thẻ hợp lệ từ trạm cân (ScaleIn/ScaleOut)
+                    // Đặt sau ShouldIgnoreRfidRead để tránh spam relay đèn liên tục khi xe đỗ trên bàn cân
+                    if (readerRole == ReaderRoles.ScaleIn || readerRole == ReaderRoles.ScaleOut)
+                    {
+                        _ = Task.Run(() => _signalLightService.TriggerLightAsync());
+                    }
 
                     // Thông báo cho ViewModel biết mã thẻ vừa đọc được
                     RfidCaptured?.Invoke(cardId, $"Mã thẻ RFID (Nhận từ {readerRole}):");

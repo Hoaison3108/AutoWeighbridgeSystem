@@ -69,7 +69,7 @@ namespace AutoWeighbridgeSystem.Services
         private CancellationTokenSource _reconnectCts = new CancellationTokenSource();
 
         /// <summary>Các mốc thời gian chờ (giây) giữa các lần thử kết nối lại.</summary>
-        private static readonly int[] ReconnectDelaysSeconds = { 5, 5, 10, 30, 60 };
+        private static readonly int[] ReconnectDelaysSeconds = { 1, 2, 5, 10, 30, 60 };
 
         // =========================================================================
         // PUBLIC PROPERTIES
@@ -185,11 +185,16 @@ namespace AutoWeighbridgeSystem.Services
                 // Giải phóng port cũ nếu còn tồn tại
                 SafeClosePort();
 
+                // Khoảng chờ an toàn để Windows OS và Driver USB-Serial nhả hoàn toàn handle cũ
+                Thread.Sleep(300);
+
                 _serialPort = new SerialPort(_portName, _baudRate, _parity, _dataBits, _stopBits)
                 {
                     Encoding = Encoding.ASCII,
                     ReadTimeout = 500,
-                    ReceivedBytesThreshold = 1
+                    ReceivedBytesThreshold = 1,
+                    DtrEnable = true,
+                    RtsEnable = true
                 };
 
                 _serialPort.DataReceived += SerialPort_DataReceived;
@@ -398,7 +403,12 @@ namespace AutoWeighbridgeSystem.Services
                     {
                         _serialPort.DataReceived -= SerialPort_DataReceived;
                         _serialPort.ErrorReceived -= SerialPort_ErrorReceived;
-                        if (_serialPort.IsOpen) _serialPort.Close();
+                        if (_serialPort.IsOpen)
+                        {
+                            try { _serialPort.DiscardInBuffer(); } catch { }
+                            try { _serialPort.DiscardOutBuffer(); } catch { }
+                            _serialPort.Close();
+                        }
                         _serialPort.Dispose();
                         _serialPort = null;
                     }
@@ -443,12 +453,18 @@ namespace AutoWeighbridgeSystem.Services
 
                     try
                     {
+                        // Đảm bảo handle cũ được đóng hoàn toàn trước khi thử mở mới
+                        SafeClosePort();
+                        await Task.Delay(300, token);
+
                         // Thử mở lại cổng
                         var testPort = new SerialPort(_portName, _baudRate, _parity, _dataBits, _stopBits)
                         {
                             Encoding = Encoding.ASCII,
                             ReadTimeout = 500,
-                            ReceivedBytesThreshold = 1
+                            ReceivedBytesThreshold = 1,
+                            DtrEnable = true,
+                            RtsEnable = true
                         };
 
                         try

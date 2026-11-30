@@ -253,6 +253,8 @@ namespace AutoWeighbridgeSystem
             services.AddTransient<EditTicketViewModel>();
             services.AddTransient<SplashViewModel>();
             services.AddSingleton<SignalLightService>();
+            services.AddSingleton<HardwareIdProvider>();
+            services.AddSingleton<DpapiSealStorage>();
             services.AddSingleton<LicenseService>();
             services.AddSingleton<LoginViewModel>();
             

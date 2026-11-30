@@ -22,6 +22,10 @@ namespace AutoWeighbridgeSystem.Services
         private readonly ConcurrentDictionary<string, DateTime> _rfidCooldowns = new();
         private readonly object _stateLock = new();
 
+        // [PLAN-326] Khóa Zero-Crossing cho thẻ RFID: Ghi nhớ các xe đã cân xong để chống quẹt lặp và cân lặp
+        // Chỉ giải phóng khi bàn cân thực sự về không tải (< MinWeightThreshold).
+        private readonly ConcurrentDictionary<string, DateTime> _awaitingZeroCrossingCards = new(StringComparer.OrdinalIgnoreCase);
+
         private int _rfidCooldownSeconds = 3;
 
         // Dữ liệu xe đang chờ cân (sau khi RFID quét nhưng xe chưa lên cân)
@@ -40,6 +44,13 @@ namespace AutoWeighbridgeSystem.Services
 
         private string? _lastSavedTagId; // Lưu mã thẻ của xe vừa cân xong để phục vụ nghiệp vụ CÂN NỐI ĐUÔI THÔNG MINH
 
+        /// <summary>Kiểm tra xem mã thẻ này có đang nằm trong danh sách chờ qua vạch 0kg (Zero-crossing) hay không.</summary>
+        public bool IsCardAwaitingZeroCrossing(string cardId) =>
+            !string.IsNullOrWhiteSpace(cardId) && _awaitingZeroCrossingCards.ContainsKey(cardId.Trim());
+
+        /// <summary><c>true</c> nếu hiện đang có thẻ chờ bàn cân về 0kg.</summary>
+        public bool HasAwaitingZeroCrossingCards => !_awaitingZeroCrossingCards.IsEmpty;
+
         public DashboardWorkflowService(IConfiguration configuration, RfidBusinessService rfidBusiness)
         {
             _rfidBusiness = rfidBusiness;
@@ -55,16 +66,41 @@ namespace AutoWeighbridgeSystem.Services
         }
 
         /// <summary>
-        /// Kiểm tra xem lần đọc thẻ từ đầu đọc <paramref name="readerRole"/> có nên bị bỏ qua không
-        /// (do cooldown chống đọc trùng).
+        /// Kiểm tra xem lần đọc thẻ từ đầu đọc <paramref name="readerRole"/> có nên bị bỏ qua không:
+        /// 1. [PLAN-326] Active Card Session Lock: Bỏ qua nếu thẻ này đang trong phiên chờ cân.
+        /// 2. [PLAN-326] Zero-Crossing Lock: Bỏ qua nếu thẻ này vừa cân xong và xe chưa rời khỏi bàn cân.
+        /// 3. Debounce & Cooldown: Chống quét lặp liên tục từ đầu đọc tầm xa UHF.
         /// </summary>
         /// <param name="readerRole">Vai trò đầu đọc (ScaleIn, ScaleOut, Desk).</param>
+        /// <param name="cardId">Mã thẻ RFID.</param>
         /// <returns><c>true</c> nếu nên bỏ qua lần đọc này.</returns>
         public bool ShouldIgnoreRfidRead(string readerRole, string cardId)
         {
-            string key = $"{readerRole}_{cardId}";
+            if (string.IsNullOrWhiteSpace(cardId)) return true;
+            string cleanCardId = cardId.Trim();
+
+            // 1. ACTIVE CARD SESSION LOCK: Thẻ đang trong hàng chờ cân -> bỏ qua ngay lập tức
+            lock (_stateLock)
+            {
+                if (HasPendingVehicle && !string.IsNullOrEmpty(_pendingRfidTagId) &&
+                    string.Equals(_pendingRfidTagId, cleanCardId, StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+
+                // 2. ZERO-CROSSING LOCK: Thẻ xe vừa cân xong chưa rời khỏi bàn cân -> im lặng bỏ qua chống spam UHF
+                if (_awaitingZeroCrossingCards.ContainsKey(cleanCardId))
+                {
+                    return true;
+                }
+            }
+
+            // 3. COOLDOWN LỌC TRÙNG THEO ĐẦU ĐỌC
+            string key = $"{readerRole}_{cleanCardId}";
             if (_rfidCooldowns.TryGetValue(key, out DateTime lastRead))
+            {
                 if ((DateTime.Now - lastRead).TotalSeconds < _rfidCooldownSeconds) return true;
+            }
 
             _rfidCooldowns[key] = DateTime.Now;
             return false;
@@ -118,24 +154,21 @@ namespace AutoWeighbridgeSystem.Services
         {
             lock (_stateLock)
             {
-                // 1. KIỂM TRA GIẢI PHÓNG BÀN CÂN (XE ĐÃ XUỐNG)
-                // Điều kiện A: Trọng lượng về dưới ngưỡng tối thiểu (ví dụ < 200kg)
+                // 1. KIỂM TRA GIẢI PHÓNG BÀN CÂN (XE ĐÃ XUỐNG CÂN HOÀN TOÀN)
+                // [PLAN-326] Bắt buộc trọng lượng về dưới ngưỡng tối thiểu (ví dụ < 200kg).
+                // Tuyệt đối không phỏng đoán theo tỷ lệ 30% tải trọng cũ để tránh sai lệch khi xe nhẹ nối đuôi xe nặng.
                 bool isScaleReleased = weight < MinWeightThreshold;
-                
-                // Điều kiện B (Chống kẹt cân): Nếu xe vừa cân xong rất nặng, nhưng khi xuống cân vẫn kẹt một lượng lớn.
-                // Nếu cân hiện tại giảm xuống dưới 30% tải trọng xe trước -> Coi như xe đã xuống.
-                if (!isScaleReleased && _lastSavedWeight > MinWeightThreshold)
-                {
-                    if (weight < (_lastSavedWeight * 0.3m)) 
-                    {
-                        isScaleReleased = true;
-                    }
-                }
 
                 if (isScaleReleased)
                 {
                     _lastSavedWeight = 0; // Reset bộ nhớ tải trọng
-                    _lastSavedTagId = null; // Xóa mã thẻ cũ để sẵn sàng cho chu kỳ CÂN NỐI ĐUÔI tiếp theo
+                    _lastSavedTagId = null; // Xóa mã thẻ cũ để sẵn sàng cho chu kỳ tiếp theo
+
+                    // [PLAN-326] Giải phóng danh sách chờ Zero-Crossing khi bàn cân đã thực sự về không tải
+                    if (!_awaitingZeroCrossingCards.IsEmpty)
+                    {
+                        _awaitingZeroCrossingCards.Clear();
+                    }
 
                     if (HasPendingVehicle && !isWeightLocked)
                     {
@@ -177,7 +210,7 @@ namespace AutoWeighbridgeSystem.Services
 
         /// <summary>
         /// Gọi hàm này sau khi phiếu cân đã được lưu thành công vào Database.
-        /// Giúp hệ thống ghi nhớ trạng thái để phục vụ cân nối đuôi.
+        /// Giúp hệ thống ghi nhớ trạng thái để phục vụ cân nối đuôi và khóa Zero-Crossing.
         /// </summary>
         public void MarkAsSaved(string? tagId, decimal weight)
         {
@@ -185,6 +218,13 @@ namespace AutoWeighbridgeSystem.Services
             {
                 _lastSavedTagId = tagId;
                 _lastSavedWeight = weight;
+
+                // [PLAN-326] Đưa mã thẻ vừa cân xong vào danh sách khóa Zero-Crossing
+                if (!string.IsNullOrWhiteSpace(tagId))
+                {
+                    _awaitingZeroCrossingCards[tagId.Trim()] = DateTime.Now;
+                }
+
                 ClearPendingData();
             }
         }
@@ -218,23 +258,23 @@ namespace AutoWeighbridgeSystem.Services
             {
                 var tagId = rfidResult.CleanCardId;
 
-                // Nếu đang có xe chờ và thẻ vừa đọc trùng với thẻ của xe đang chờ -> Im lặng bỏ qua
-                if (HasPendingVehicle && tagId == _pendingRfidTagId)
+                // 1. ACTIVE CARD SESSION LOCK: Nếu đang có xe chờ và thẻ vừa đọc trùng với thẻ của xe đang chờ -> Im lặng bỏ qua
+                if (HasPendingVehicle && string.Equals(tagId, _pendingRfidTagId, StringComparison.OrdinalIgnoreCase))
                 {
                     return RfidWorkflowDecision.None();
                 }
 
-                // 3. LOGIC CÂN NỐI ĐUÔI THÔNG MINH (Xử lý khi bàn cân vẫn đang có tải trọng)
+                // 2. LOGIC CÂN NỐI ĐUÔI THÔNG MINH KHI BÀN CÂN CÒN TẢI TRỌNG
                 if (currentWeight >= MinWeightThreshold)
                 {
-                    // A. Chống cân lặp: Nếu mã thẻ vừa quẹt trùng với xe vừa cân xong -> Từ chối xử lý
-                    if (tagId == _lastSavedTagId)
+                    // A. Chống cân lặp: Nếu mã thẻ nằm trong danh sách khóa Zero-Crossing (xe vừa cân xong chưa xuống cân)
+                    if (_awaitingZeroCrossingCards.ContainsKey(tagId) || string.Equals(tagId, _lastSavedTagId, StringComparison.OrdinalIgnoreCase))
                     {
-                        return RfidWorkflowDecision.Message("THẺ VỪA CÂN XONG - YÊU CẦU XE RA KHỎI CÂN!");
+                        return RfidWorkflowDecision.None(); // Im lặng bỏ qua chống spam UHF, không làm chớp nháy màn hình
                     }
                 }
 
-                // C. Kiểm tra trạng thái đang chờ: Nếu đang có xe đã quẹt thẻ nhưng chưa cân xong -> Chặn xe khác quẹt đè
+                // 3. Kiểm tra trạng thái đang chờ: Nếu đang có xe đã quẹt thẻ nhưng chưa cân xong -> Chặn xe khác quẹt đè
                 if (HasPendingVehicle)
                 {
                     return RfidWorkflowDecision.Message("ĐANG CÓ XE CHỜ TRÊN BÀN CÂN!");
