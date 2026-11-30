@@ -14,7 +14,6 @@ using AutoWeighbridgeSystem.Models;
 using AutoWeighbridgeSystem.Services;
 using Microsoft.Extensions.Configuration;
 using Serilog;
-using LibVLCSharp.Shared;
 
 namespace AutoWeighbridgeSystem.ViewModels
 {
@@ -76,15 +75,11 @@ namespace AutoWeighbridgeSystem.ViewModels
         private bool _isAutoMode = true;
         [ObservableProperty] private bool _isOnePassMode = false;
 
-        [ObservableProperty] private Uri _cameraUri;
         [ObservableProperty] private string _cameraStatus = "Camera Online";
         [ObservableProperty] private string _cameraMessage = "";
         [ObservableProperty] [NotifyPropertyChangedFor(nameof(CanManualSave))] private bool _isSaving = false;
 
         [ObservableProperty] private bool _isRfidScanning = false;
-
-        /// <summary>Expose MediaPlayer cho View gán vào VideoView — đây là dòng DUY NHẤT LibVLC bắt buộc ở code-behind.</summary>
-        public MediaPlayer CameraMediaPlayer => _cameraService.MediaPlayer;
 
         public HardwareStatusMonitor HardwareStatus { get; } = new();
 
@@ -142,15 +137,10 @@ namespace AutoWeighbridgeSystem.ViewModels
             LoadUiConfiguration();
             InitializeCamera();
 
-            // Subscribe camera events tập trung tại ViewModel (không dùng App.ServiceProvider ở View)
-            _cameraService.Reconnecting                 += OnCameraReconnecting;
-            _cameraService.Reconnected                  += OnCameraReconnected;
-            _cameraService.MediaPlayer.Playing          += OnMediaPlayerPlaying;
-            _cameraService.MediaPlayer.EncounteredError += OnMediaPlayerError;
-
-            // KHÔNG gọi StartStream ở đây!
-            // LibVLC sẽ tạo native window riêng nếu MediaPlayer chưa được gán vào VideoView.
-            // View sẽ gọi StartCameraStream() SAU KHI đã gán CameraPlayer.MediaPlayer.
+            // Subscribe camera events tập trung tại ViewModel
+            _cameraService.HardwareStatusChanged += OnCameraHardwareStatusChanged;
+            _cameraService.Reconnecting += OnCameraReconnecting;
+            _cameraService.Reconnected += OnCameraReconnected;
 
             _scaleService.WeightChanged += OnScaleWeightChangedUiUpdate;
             
@@ -206,54 +196,59 @@ namespace AutoWeighbridgeSystem.ViewModels
 
         private void InitializeCamera()
         {
-            string url = _configuration["CameraSettings:RtspUrl"];
-            if (!string.IsNullOrEmpty(url)) CameraUri = new Uri(url);
+            _cameraService.Initialize();
         }
 
         // =========================================================================
-        // CAMERA EVENT HANDLERS (chuyển từ DashboardView.xaml.cs — đúng vị trí MVVM)
+        // CAMERA EVENT HANDLERS (Hikvision Native SDK Live View)
         // =========================================================================
 
         /// <summary>
-        /// Gọi từ code-behind View, SAU KHI đã gán <c>VideoView.MediaPlayer = CameraMediaPlayer</c>.
-        /// Tránh LibVLC tạo native window riêng khi MediaPlayer chưa có host.
+        /// Gọi từ code-behind View khi PictureBox HWND đã sẵn sàng.
         /// </summary>
-        public void StartCameraStream()
+        public void StartCameraStream(IntPtr windowHandle)
         {
-            if (CameraUri != null)
-                _cameraService.StartStream(CameraUri.AbsoluteUri);
+            _ = Task.Run(async () =>
+            {
+                await _cameraService.StartRealPlayAsync(windowHandle);
+            });
         }
 
-        private void OnCameraReconnecting(object sender, EventArgs e)
+        public void StopCameraStream()
         {
-            Application.Current?.Dispatcher.InvokeAsync(() => {
+            _cameraService.StopRealPlay();
+        }
+
+        private void OnCameraHardwareStatusChanged(HardwareConnectionStatus status)
+        {
+            Application.Current?.Dispatcher?.InvokeAsync(() =>
+            {
+                NotifyCameraStatus(status);
+                CameraStatus = status switch
+                {
+                    HardwareConnectionStatus.Online => "Camera Online (Hikvision SDK)",
+                    HardwareConnectionStatus.Connecting => "🔄 ĐANG KẾT NỐI CAMERA...",
+                    HardwareConnectionStatus.Disabled => "Camera bị vô hiệu hóa",
+                    _ => "⚠️ MẤT KẾT NỐI CAMERA"
+                };
+            });
+        }
+
+        private void OnCameraReconnecting(object? sender, EventArgs e)
+        {
+            Application.Current?.Dispatcher?.InvokeAsync(() =>
+            {
                 CameraStatus = "🔄 ĐANG KẾT NỐI LẠI CAMERA...";
                 NotifyCameraStatus(HardwareConnectionStatus.Connecting);
             });
         }
 
-        private void OnCameraReconnected(object sender, EventArgs e)
+        private void OnCameraReconnected(object? sender, EventArgs e)
         {
-            // Trạng thái sẽ tự cập nhật khi MediaPlayer phát sự kiện Playing
-        }
-
-        private void OnMediaPlayerPlaying(object? sender, EventArgs e) => UpdateCameraUiStatus();
-        private void OnMediaPlayerError(object? sender, EventArgs e)   => UpdateCameraUiStatus();
-
-        private void UpdateCameraUiStatus()
-        {
-            Application.Current?.Dispatcher.InvokeAsync(() => {
-                if (_cameraService?.MediaPlayer == null) return;
-                if (_cameraService.MediaPlayer.IsPlaying)
-                {
-                    CameraStatus = "Camera Online (Persistent)";
-                    NotifyCameraStatus(HardwareConnectionStatus.Online);
-                }
-                else
-                {
-                    CameraStatus = "⚠️ MẤT KẾT NỐI CAMERA";
-                    NotifyCameraStatus(HardwareConnectionStatus.Offline);
-                }
+            Application.Current?.Dispatcher?.InvokeAsync(() =>
+            {
+                CameraStatus = "Camera Online (Hikvision SDK)";
+                NotifyCameraStatus(HardwareConnectionStatus.Online);
             });
         }
 
@@ -626,10 +621,10 @@ namespace AutoWeighbridgeSystem.ViewModels
             _coordinator.HardwareStatusChanged -= OnHardwareStatusChanged;
             _alarmService.HardwareStatusChanged -= OnAlarmHardwareStatusChanged;
             _automationService.DataChanged -= OnBackgroundDataChanged;
+            _cameraService.HardwareStatusChanged        -= OnCameraHardwareStatusChanged;
             _cameraService.Reconnecting                 -= OnCameraReconnecting;
             _cameraService.Reconnected                  -= OnCameraReconnected;
-            _cameraService.MediaPlayer.Playing          -= OnMediaPlayerPlaying;
-            _cameraService.MediaPlayer.EncounteredError -= OnMediaPlayerError;
+            _cameraService.StopRealPlay();
             _calibrationTimer?.Dispose();
             _saveLock.Dispose();
         }

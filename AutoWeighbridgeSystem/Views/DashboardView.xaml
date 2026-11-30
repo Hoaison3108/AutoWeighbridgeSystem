@@ -1,7 +1,7 @@
 <UserControl x:Class="AutoWeighbridgeSystem.Views.DashboardView"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-             xmlns:vlc="clr-namespace:LibVLCSharp.WPF;assembly=LibVLCSharp.WPF"
+             xmlns:wf="clr-namespace:System.Windows.Forms;assembly=System.Windows.Forms"
              xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
              xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
              xmlns:conv="clr-namespace:AutoWeighbridgeSystem.Converters"
@@ -488,21 +488,34 @@
                 </Grid>
             </Border>
 
-            <Border Grid.Column="1" Background="Black" CornerRadius="12" BorderBrush="#333" BorderThickness="2" ClipToBounds="True">
-                <!--
-                    AIRSPACE FIX: Overlay phải là CHILD của VideoView, KHÔNG phải sibling.
-                    LibVLCSharp.WPF dùng ForegroundWindow (cửa sổ WPF trong suốt) để render
-                    content bên trong VideoView LÊN TRÊN video — giải quyết hoàn toàn vấn đề
-                    native Win32 window che WPF control trên mọi kích thước màn hình.
-                -->
-                <vlc:VideoView x:Name="CameraPlayer" Background="Black"
-                               HorizontalAlignment="Stretch" VerticalAlignment="Stretch">
-                    <Border Background="#CC000000" VerticalAlignment="Top" Padding="12"
-                            Visibility="{Binding CameraStatus, Converter={StaticResource StringToVisibilityConverter}}">
-                        <TextBlock Text="{Binding CameraStatus}" Foreground="Yellow"
-                                   FontSize="18" FontWeight="Bold" HorizontalAlignment="Center"/>
+            <Border Grid.Column="1" Background="#0A0E17" CornerRadius="12" BorderBrush="#333" BorderThickness="2" ClipToBounds="True">
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="*"/>
+                    </Grid.RowDefinitions>
+
+                    <!-- Thanh Header OSD hiển thị trạng thái Camera chuyên nghiệp -->
+                    <Border Grid.Row="0" Background="#161B22" BorderBrush="#30363D" BorderThickness="0,0,0,1" Padding="12,6">
+                        <Grid>
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <Ellipse Width="8" Height="8" 
+                                         Fill="{Binding HardwareStatus.Camera, Converter={StaticResource HardwareStatusToColorConverter}}" 
+                                         Margin="0,0,8,0" VerticalAlignment="Center"/>
+                                <TextBlock Text="CAMERA QUAN SÁT XE" Foreground="#E6EDF3" FontSize="11" FontWeight="Bold"/>
+                            </StackPanel>
+
+                            <TextBlock Text="{Binding CameraStatus}" Foreground="#FFD54F" FontSize="11" FontWeight="SemiBold"
+                                       HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                        </Grid>
                     </Border>
-                </vlc:VideoView>
+
+                    <!-- Viewport hiển thị Video qua Native Hikvision SDK HWND -->
+                    <WindowsFormsHost Grid.Row="1" x:Name="CameraHost" Background="Black"
+                                      HorizontalAlignment="Stretch" VerticalAlignment="Stretch">
+                        <wf:PictureBox x:Name="CameraPicBox" BackColor="Black" Dock="Fill"/>
+                    </WindowsFormsHost>
+                </Grid>
             </Border>
 
         </Grid>

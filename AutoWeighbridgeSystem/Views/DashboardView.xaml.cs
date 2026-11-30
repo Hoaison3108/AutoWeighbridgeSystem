@@ -37,19 +37,18 @@ namespace AutoWeighbridgeSystem.Views
 
             try
             {
-                // Bước 1: Gán MediaPlayer vào VideoView TRƯỚC — LibVLC cần host window sẵn sàng.
-                // Nếu StartStream() được gọi trước bước này, LibVLC sẽ tạo native window riêng.
-                this.CameraPlayer.MediaPlayer = _viewModel.CameraMediaPlayer;
-
-                // Bước 2: SAU KHI đã có host, mới bắt đầu stream
-                _viewModel.StartCameraStream();
+                // Bắt đầu luồng Live View Hikvision Native SDK truyền vào PictureBox Handle
+                if (CameraPicBox != null && CameraPicBox.Handle != IntPtr.Zero)
+                {
+                    _viewModel.StartCameraStream(CameraPicBox.Handle);
+                }
 
                 // Lắng nghe PropertyChanged để Auto-focus (logic thuần UI — hợp lệ ở code-behind)
                 _viewModel.PropertyChanged += ViewModel_PropertyChanged;
             }
             catch (Exception ex)
             {
-                Serilog.Log.Error(ex, "[DASHBOARD] Lỗi gán MediaPlayer cho CameraPlayer");
+                Serilog.Log.Error(ex, "[DASHBOARD] Lỗi khởi động Camera Live View");
             }
         }
 

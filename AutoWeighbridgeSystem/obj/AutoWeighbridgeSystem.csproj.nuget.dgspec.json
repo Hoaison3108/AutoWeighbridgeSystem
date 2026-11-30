@@ -64,10 +64,6 @@
               "target": "Package",
               "version": "[1.73.0.4061, )"
             },
-            "LibVLCSharp.WPF": {
-              "target": "Package",
-              "version": "[3.9.7, )"
-            },
             "Microsoft.EntityFrameworkCore.SqlServer": {
               "target": "Package",
               "version": "[8.0.25, )"
@@ -101,10 +97,6 @@
             "System.Text.Json": {
               "target": "Package",
               "version": "[10.0.5, )"
-            },
-            "VideoLAN.LibVLC.Windows": {
-              "target": "Package",
-              "version": "[3.0.23.1, )"
             }
           },
           "imports": [
@@ -122,7 +114,7 @@
             "Microsoft.NETCore.App": {
               "privateAssets": "all"
             },
-            "Microsoft.WindowsDesktop.App.WPF": {
+            "Microsoft.WindowsDesktop.App": {
               "privateAssets": "none"
             }
           },

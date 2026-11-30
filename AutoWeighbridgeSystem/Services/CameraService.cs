@@ -1,140 +1,314 @@
 using System;
+using System.IO;
+using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
-using LibVLCSharp.Shared;
+using AutoWeighbridgeSystem.Models;
+using AutoWeighbridgeSystem.Services.HikvisionSdk;
+using Microsoft.Extensions.Configuration;
 using Serilog;
 
 namespace AutoWeighbridgeSystem.Services
 {
     /// <summary>
-    /// Dịch vụ quản lý Camera tập trung (Singleton).
-    /// Hỗ trợ cơ chế tự động kết nối lại (Self-Healing) khi gặp sự cố mạng.
+    /// Dịch vụ quản lý Camera quan sát xe sử dụng Hikvision Native SDK (C++ x86).
+    /// Tập trung tối đa vào luồng phát trực tiếp (Live View) với độ trễ siêu thấp (&lt; 50ms).
     /// </summary>
     public sealed class CameraService : IDisposable
     {
-        private LibVLC _libVLC;
-        private MediaPlayer _mediaPlayer;
-        private string _currentUri;
-        private bool _isDisposed = false;
-        private CancellationTokenSource _reconnectCts;
+        private readonly IConfiguration _configuration;
+        private readonly SemaphoreSlim _lock = new(1, 1);
 
-        public MediaPlayer MediaPlayer => _mediaPlayer;
-        public event EventHandler Reconnecting;
-        public event EventHandler Reconnected;
+        private int _userId = -1;
+        private int _realPlayHandle = -1;
+        private IntPtr _currentPlayWnd = IntPtr.Zero;
+        private bool _isInitialized;
+        private bool _isDisposed;
 
-        public CameraService()
+        private CHCNetSDK.EXCEPYIONCALLBACK? _exceptionCallback;
+
+        public event Action<HardwareConnectionStatus>? HardwareStatusChanged;
+        public event EventHandler? Reconnecting;
+        public event EventHandler? Reconnected;
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Auto, SetLastError = true)]
+        private static extern bool SetDllDirectory(string lpPathName);
+
+        public bool IsPlaying => _realPlayHandle >= 0;
+        public bool IsConnected => _userId >= 0;
+
+        public CameraService(IConfiguration configuration)
         {
-            Core.Initialize();
-            
-            // Cấu hình tối ưu cho luồng RTSP công nghiệp
-            _libVLC = new LibVLC(
-                "--network-caching=1000", 
-                "--rtsp-tcp", 
-                "--no-audio", 
-                "--drop-late-frames", 
-                "--live-caching=1000",
-                "--no-video-title-show",
-                "--embedded-video"
-            );
-            
-            _mediaPlayer = new MediaPlayer(_libVLC);
-            _mediaPlayer.EncounteredError += OnMediaPlayerError;
+            _configuration = configuration;
         }
 
-        public void StartStream(string rtspUrl)
+        /// <summary>
+        /// Khởi tạo SDK Hikvision lõi
+        /// </summary>
+        public bool Initialize()
         {
-            if (string.IsNullOrEmpty(rtspUrl)) return;
-            if (_currentUri == rtspUrl && _mediaPlayer.IsPlaying) return;
+            if (_isInitialized) return true;
 
             try
             {
-                _currentUri = rtspUrl;
-                PlayInternal();
+                // Đảm bảo Windows tìm DLL unmanaged tại thư mục chạy của app và Libs/Hikvision
+                string baseDir = AppDomain.CurrentDomain.BaseDirectory;
+                SetDllDirectory(baseDir);
+
+                string libsDir = Path.Combine(baseDir, "Libs", "Hikvision");
+                if (Directory.Exists(libsDir))
+                {
+                    string pathEnv = Environment.GetEnvironmentVariable("PATH") ?? "";
+                    if (!pathEnv.Contains(libsDir))
+                    {
+                        Environment.SetEnvironmentVariable("PATH", $"{libsDir};{pathEnv}");
+                    }
+                }
+
+                if (!CHCNetSDK.NET_DVR_Init())
+                {
+                    uint err = CHCNetSDK.NET_DVR_GetLastError();
+                    Log.Error("[CAMERA] Khởi tạo Hikvision SDK thất bại. Mã lỗi: {ErrorCode}", err);
+                    return false;
+                }
+
+                // Cấu hình timeout và tự động kết nối lại
+                CHCNetSDK.NET_DVR_SetConnectTime(3000, 1);
+                CHCNetSDK.NET_DVR_SetReconnect(5000, 1);
+
+                // Giữ tham chiếu Delegate callback để GC không thu gom
+                _exceptionCallback = OnExceptionReceived;
+                CHCNetSDK.NET_DVR_SetExceptionCallBack_V30(0, IntPtr.Zero, _exceptionCallback, IntPtr.Zero);
+
+                _isInitialized = true;
+                Log.Information("[CAMERA] Khởi tạo Hikvision Native SDK thành công.");
+                return true;
             }
             catch (Exception ex)
             {
-                Log.Error(ex, "[CAMERA] Lỗi khởi động luồng video: {Url}", rtspUrl);
+                Log.Error(ex, "[CAMERA] Lỗi ngoại lệ khi khởi tạo Hikvision SDK.");
+                return false;
             }
         }
 
-        private void PlayInternal()
+        /// <summary>
+        /// Bắt đầu phát luồng Live View lên cửa sổ Win32 HWND (PictureBox)
+        /// </summary>
+        public async Task<bool> StartRealPlayAsync(IntPtr windowHandle)
         {
-            if (string.IsNullOrEmpty(_currentUri)) return;
+            if (windowHandle == IntPtr.Zero || _isDisposed) return false;
 
-            var media = new Media(_libVLC, _currentUri, FromType.FromLocation);
-            media.AddOption(":rtsp-frame-buffer-size=500000");
-            media.AddOption(":no-video-title-show");
-            
-            _mediaPlayer.Play(media);
-            Log.Information("[CAMERA] Bắt đầu phát luồng: {Url}", _currentUri);
-        }
-
-        private void OnMediaPlayerError(object? sender, EventArgs e)
-        {
-            Log.Warning("[CAMERA] Phát hiện lỗi kết nối. Đang chuẩn bị kết nối lại...");
-            TriggerReconnection();
-        }
-
-        private void TriggerReconnection()
-        {
-            if (_isDisposed) return;
-
-            // Hủy tác vụ kết nối lại cũ nếu đang chạy
-            _reconnectCts?.Cancel();
-            _reconnectCts = new CancellationTokenSource();
-
-            var token = _reconnectCts.Token;
-
-            Task.Run(async () =>
+            await _lock.WaitAsync();
+            try
             {
-                try
+                if (!Initialize())
                 {
-                    Reconnecting?.Invoke(this, EventArgs.Empty);
-                    
-                    // Thử lại sau 5 giây để tránh quá tải camera
-                    await Task.Delay(5000, token);
-                    
-                    if (token.IsCancellationRequested) return;
+                    HardwareStatusChanged?.Invoke(HardwareConnectionStatus.Offline);
+                    return false;
+                }
 
-                    Log.Information("[CAMERA] Đang thử kết nối lại...");
-                    PlayInternal();
-                    
-                    Reconnected?.Invoke(this, EventArgs.Empty);
-                }
-                catch (TaskCanceledException) { }
-                catch (Exception ex)
+                // Nếu đang phát đúng vào handle này rồi thì giữ nguyên
+                if (_realPlayHandle >= 0 && _currentPlayWnd == windowHandle)
                 {
-                    Log.Error(ex, "[CAMERA] Lỗi trong quá trình kết nối lại");
+                    return true;
                 }
-            }, token);
+
+                // Dừng phát luồng cũ nếu có
+                if (_realPlayHandle >= 0)
+                {
+                    CHCNetSDK.NET_DVR_StopRealPlay(_realPlayHandle);
+                    _realPlayHandle = -1;
+                    _currentPlayWnd = IntPtr.Zero;
+                }
+
+                var (ip, port, user, pass, channel) = GetCameraSettings();
+                if (string.IsNullOrEmpty(ip) || ip == "None")
+                {
+                    HardwareStatusChanged?.Invoke(HardwareConnectionStatus.Disabled);
+                    return false;
+                }
+
+                // Đăng nhập camera nếu chưa có session
+                if (_userId < 0)
+                {
+                    HardwareStatusChanged?.Invoke(HardwareConnectionStatus.Connecting);
+                    var deviceInfo = new CHCNetSDK.NET_DVR_DEVICEINFO_V30();
+                    _userId = CHCNetSDK.NET_DVR_Login_V30(ip, (short)port, user, pass, ref deviceInfo);
+
+                    if (_userId < 0)
+                    {
+                        uint err = CHCNetSDK.NET_DVR_GetLastError();
+                        Log.Warning("[CAMERA] Đăng nhập Camera tại {Ip}:{Port} thất bại. Mã lỗi: {ErrorCode}", ip, port, err);
+                        HardwareStatusChanged?.Invoke(HardwareConnectionStatus.Offline);
+                        return false;
+                    }
+
+                    Log.Information("[CAMERA] Đăng nhập Camera thành công tại {Ip}:{Port} (UserID={UserId})", ip, port, _userId);
+                }
+
+                // Bắt đầu Live View
+                var previewInfo = new CHCNetSDK.NET_DVR_PREVIEWINFO
+                {
+                    hPlayWnd = windowHandle,
+                    lChannel = channel,
+                    dwStreamType = 0, // 0: Main stream (Nét cao)
+                    dwLinkMode = 0,   // 0: TCP
+                    bBlocked = false,
+                    dwDisplayBufNum = 1
+                };
+
+                _realPlayHandle = CHCNetSDK.NET_DVR_RealPlay_V40(_userId, ref previewInfo, null!, IntPtr.Zero);
+                if (_realPlayHandle >= 0)
+                {
+                    _currentPlayWnd = windowHandle;
+                    Log.Information("[CAMERA] ✅ Bắt đầu Live View thành công qua SDK (RealHandle={Handle}, HWND={Wnd})", _realPlayHandle, windowHandle);
+                    HardwareStatusChanged?.Invoke(HardwareConnectionStatus.Online);
+                    Reconnected?.Invoke(this, EventArgs.Empty);
+                    return true;
+                }
+                else
+                {
+                    uint err = CHCNetSDK.NET_DVR_GetLastError();
+                    Log.Warning("[CAMERA] Khởi động RealPlay thất bại. Mã lỗi: {ErrorCode}", err);
+                    HardwareStatusChanged?.Invoke(HardwareConnectionStatus.Offline);
+                    return false;
+                }
+            }
+            catch (Exception ex)
+            {
+                Log.Error(ex, "[CAMERA] Lỗi khởi động Live View");
+                HardwareStatusChanged?.Invoke(HardwareConnectionStatus.Offline);
+                return false;
+            }
+            finally
+            {
+                _lock.Release();
+            }
         }
 
-        public void StopStream()
+        public void StopRealPlay()
         {
-            _reconnectCts?.Cancel();
-            if (_mediaPlayer.IsPlaying) _mediaPlayer.Stop();
+            _lock.Wait();
+            try
+            {
+                if (_realPlayHandle >= 0)
+                {
+                    CHCNetSDK.NET_DVR_StopRealPlay(_realPlayHandle);
+                    Log.Information("[CAMERA] Đã dừng Live View (RealHandle={Handle})", _realPlayHandle);
+                    _realPlayHandle = -1;
+                    _currentPlayWnd = IntPtr.Zero;
+                }
+            }
+            catch (Exception ex)
+            {
+                Log.Warning(ex, "[CAMERA] Lỗi khi dừng RealPlay");
+            }
+            finally
+            {
+                _lock.Release();
+            }
+        }
+
+        /// <summary>
+        /// Khởi động lại kết nối Camera với cấu hình mới từ appsettings.json.
+        /// </summary>
+        public async Task<bool> ReconnectWithNewSettingsAsync()
+        {
+            IntPtr savedHwnd = IntPtr.Zero;
+            await _lock.WaitAsync();
+            try
+            {
+                savedHwnd = _currentPlayWnd;
+
+                if (_realPlayHandle >= 0)
+                {
+                    CHCNetSDK.NET_DVR_StopRealPlay(_realPlayHandle);
+                    Log.Information("[CAMERA] Đã ngắt luồng RealPlay cũ.");
+                    _realPlayHandle = -1;
+                }
+
+                if (_userId >= 0)
+                {
+                    CHCNetSDK.NET_DVR_Logout(_userId);
+                    Log.Information("[CAMERA] Đã đăng xuất session cũ (UserId={UserId}).", _userId);
+                    _userId = -1;
+                }
+
+                _currentPlayWnd = IntPtr.Zero;
+            }
+            catch (Exception ex)
+            {
+                Log.Warning(ex, "[CAMERA] Lỗi khi reset kết nối Camera");
+            }
+            finally
+            {
+                _lock.Release();
+            }
+
+            if (savedHwnd != IntPtr.Zero)
+            {
+                return await StartRealPlayAsync(savedHwnd);
+            }
+
+            return false;
+        }
+
+        private void OnExceptionReceived(uint dwType, int lUserID, int lHandle, IntPtr pUser)
+        {
+            if (dwType == CHCNetSDK.EXCEPTION_RECONNECT || dwType == CHCNetSDK.EXCEPTION_ALARMRECONNECT)
+            {
+                Log.Information("[CAMERA] 🔄 Camera đã tự động kết nối lại (dwType={Type}, UserID={UserId})", dwType, lUserID);
+                HardwareStatusChanged?.Invoke(HardwareConnectionStatus.Online);
+                Reconnected?.Invoke(this, EventArgs.Empty);
+            }
+            else
+            {
+                Log.Warning("[CAMERA] ⚠️ Camera gặp ngoại lệ SDK (dwType={Type}, UserID={UserId})", dwType, lUserID);
+                HardwareStatusChanged?.Invoke(HardwareConnectionStatus.Offline);
+                Reconnecting?.Invoke(this, EventArgs.Empty);
+            }
+        }
+
+        private (string Ip, int Port, string User, string Pass, int Channel) GetCameraSettings()
+        {
+            string ip = _configuration["CameraSettings:IpAddress"] ?? "192.168.22.189";
+            int port = int.TryParse(_configuration["CameraSettings:Port"], out int p) ? p : 8000;
+            string user = _configuration["CameraSettings:Username"] ?? "admin";
+            string pass = _configuration["CameraSettings:Password"] ?? "";
+            int channel = int.TryParse(_configuration["CameraSettings:Channel"], out int ch) ? ch : 1;
+
+            return (ip, port, user, pass, channel);
         }
 
         public void Dispose()
         {
+            if (_isDisposed) return;
             _isDisposed = true;
-            _reconnectCts?.Cancel();
-            _reconnectCts?.Dispose();
 
             try
             {
-                if (_mediaPlayer != null)
+                StopRealPlay();
+
+                if (_userId >= 0)
                 {
-                    _mediaPlayer.EncounteredError -= OnMediaPlayerError;
-                    if (_mediaPlayer.IsPlaying) _mediaPlayer.Stop();
-                    _mediaPlayer.Dispose();
+                    CHCNetSDK.NET_DVR_Logout(_userId);
+                    _userId = -1;
                 }
-                _libVLC?.Dispose();
-                Log.Information("[CAMERA] Đã giải phóng tài nguyên Camera.");
+
+                if (_isInitialized)
+                {
+                    CHCNetSDK.NET_DVR_Cleanup();
+                    _isInitialized = false;
+                    Log.Information("[CAMERA] Đã giải phóng hoàn toàn Hikvision SDK.");
+                }
             }
             catch (Exception ex)
             {
-                Log.Warning("[CAMERA] Lỗi khi Dispose Camera: {Msg}", ex.Message);
+                Log.Warning(ex, "[CAMERA] Lỗi khi giải phóng CameraService");
+            }
+            finally
+            {
+                _lock.Dispose();
             }
         }
     }

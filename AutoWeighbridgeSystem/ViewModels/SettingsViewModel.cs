@@ -31,6 +31,7 @@ namespace AutoWeighbridgeSystem.ViewModels
         private readonly AppSession _appSession;
         private readonly ScaleService _scaleService;
         private readonly RfidMultiService _rfidService;
+        private readonly CameraService _cameraService;
         private readonly IScaleProtocolFactory _protocolFactory;
 
         // --- 0. PHÂN QUYỀN ---
@@ -62,12 +63,12 @@ namespace AutoWeighbridgeSystem.ViewModels
         [ObservableProperty] private string? _dbPassword;
         [ObservableProperty] private bool _isScanning;
 
-        // Camera Settings
+        // Camera Settings (Hikvision Native SDK)
         [ObservableProperty] private string? _camIpAddress;
-        [ObservableProperty] private string? _camRtspPort;
+        [ObservableProperty] private int _camPort = 8000;
         [ObservableProperty] private string? _camUsername;
         [ObservableProperty] private string? _camPassword;
-        [ObservableProperty] private string? _camRtspUrl;
+        [ObservableProperty] private int _camChannel = 1;
 
         // Scale Settings (13 thông số)
         [ObservableProperty] private string? _scaleProtocol;
@@ -151,6 +152,7 @@ namespace AutoWeighbridgeSystem.ViewModels
             AppSession appSession,
             ScaleService scaleService,
             RfidMultiService rfidService,
+            CameraService cameraService,
             IScaleProtocolFactory protocolFactory)
         {
             _dbContextFactory    = dbContextFactory;
@@ -159,6 +161,7 @@ namespace AutoWeighbridgeSystem.ViewModels
             _appSession          = appSession;
             _scaleService        = scaleService;
             _rfidService         = rfidService;
+            _cameraService       = cameraService;
             _protocolFactory     = protocolFactory;
             
             // Lấy danh sách cổng COM ban đầu
@@ -183,12 +186,12 @@ namespace AutoWeighbridgeSystem.ViewModels
                 // General Settings
                 StationName = _configuration["GeneralSettings:StationName"] ?? "KHOÁNG SẢN RẠNG ĐÔNG - ĐIỀU HÀNH TRẠM CÂN";
 
-                // Camera
-                CamIpAddress = _configuration["CameraSettings:IpAddress"];
-                CamRtspPort  = _configuration["CameraSettings:RtspPort"];
-                CamUsername  = _configuration["CameraSettings:Username"];
-                CamPassword  = _configuration["CameraSettings:Password"];
-                CamRtspUrl   = _configuration["CameraSettings:RtspUrl"];
+                // Camera (Hikvision Native SDK)
+                CamIpAddress = _configuration["CameraSettings:IpAddress"] ?? "192.168.22.189";
+                CamPort      = int.TryParse(_configuration["CameraSettings:Port"], out int cp) ? cp : 8000;
+                CamUsername  = _configuration["CameraSettings:Username"] ?? "admin";
+                CamPassword  = _configuration["CameraSettings:Password"] ?? "";
+                CamChannel   = int.TryParse(_configuration["CameraSettings:Channel"], out int ch) ? ch : 1;
 
                 // Database Settings (Backup)
                 BackupFolderPath = _configuration["DatabaseSettings:BackupFolderPath"] ?? @"D:\Backups";
@@ -296,10 +299,12 @@ namespace AutoWeighbridgeSystem.ViewModels
                 if (root["CameraSettings"] == null) root["CameraSettings"] = new JsonObject();
                 var cam = (JsonObject)root["CameraSettings"]!;
                 cam["IpAddress"] = CamIpAddress;
-                cam["RtspPort"]  = CamRtspPort;
+                cam["Port"]      = CamPort;
                 cam["Username"]  = CamUsername;
                 cam["Password"]  = CamPassword;
-                cam["RtspUrl"]   = CamRtspUrl;
+                cam["Channel"]   = CamChannel;
+                cam.Remove("RtspPort");
+                cam.Remove("RtspUrl");
 
                 // ==========================================
                 // 2. Scale Settings
@@ -489,17 +494,31 @@ namespace AutoWeighbridgeSystem.ViewModels
                     Serilog.Log.Error(ex, "[SETTINGS] Lỗi reinitialize RfidMultiService");
                 }
 
-                // --- 3. Hiển thị kết quả ---
+                // --- 3. Reinitialize Camera ---
+                bool camOk = false;
+                try
+                {
+                    camOk = _cameraService.ReconnectWithNewSettingsAsync().GetAwaiter().GetResult();
+                }
+                catch (Exception ex)
+                {
+                    Serilog.Log.Error(ex, "[SETTINGS] Lỗi reinitialize CameraService");
+                }
+
+                // --- 4. Hiển thị kết quả ---
                 string scaleMsg = scaleOk
                     ? $"✅ Đầu cân: {ScaleComPort} ({ScaleBaudRate} bps)"
                     : "⚠️ Đầu cân: lỗi khởi động (xem Log)";
                 string rfidMsg  = rfidOk
                     ? $"✅ RFID: {_rfidService.ActiveReaderCount} đầu đọc"
                     : "⚠️ RFID: lỗi khởi động (xem Log)";
+                string camMsg   = camOk
+                    ? $"✅ Camera: {CamIpAddress}:{CamPort}"
+                    : (_cameraService.IsConnected ? $"✅ Camera: {CamIpAddress}:{CamPort}" : "⚠️ Camera: lỗi kết nối (xem Log)");
 
                 Application.Current?.Dispatcher.Invoke(() =>
                     _notificationService.ShowInfo(
-                        $"Đã lưu cấu hình và khởi động lại phần cứng:\n{scaleMsg}\n{rfidMsg}",
+                        $"Đã lưu cấu hình và khởi động lại phần cứng:\n{scaleMsg}\n{rfidMsg}\n{camMsg}",
                         "LƯU & KHỞI ĐỘNG LẠI THÀNH CÔNG"));
             });
         }

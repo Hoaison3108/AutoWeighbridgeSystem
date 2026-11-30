@@ -335,7 +335,7 @@
 
                                 <Expander Header="📷 CAMERA &amp; RELAY &amp; DATABASE" IsExpanded="True">
                                     <WrapPanel>
-                                        <GroupBox Header="CAMERA RTSP" Width="385" Margin="0,0,10,10">
+                                        <GroupBox Header="CAMERA QUAN SÁT (HIKVISION SDK)" Width="385" Margin="0,0,10,10">
                                             <StackPanel Margin="5">
                                                 <UniformGrid Columns="2">
                                                     <StackPanel Margin="2">
@@ -343,8 +343,8 @@
                                                         <TextBox Text="{Binding CamIpAddress}"/>
                                                     </StackPanel>
                                                     <StackPanel Margin="2">
-                                                        <TextBlock Text="RTSP Port:" Style="{StaticResource LabelStyle}"/>
-                                                        <TextBox Text="{Binding CamRtspPort}"/>
+                                                        <TextBlock Text="Port SDK (mặc định 8000):" Style="{StaticResource LabelStyle}"/>
+                                                        <TextBox Text="{Binding CamPort}"/>
                                                     </StackPanel>
                                                     <StackPanel Margin="2">
                                                         <TextBlock Text="Username:" Style="{StaticResource LabelStyle}"/>
@@ -356,8 +356,8 @@
                                                     </StackPanel>
                                                 </UniformGrid>
                                                 <StackPanel Margin="2,5,2,0">
-                                                    <TextBlock Text="RTSP URL (Tổng hợp):" Style="{StaticResource LabelStyle}"/>
-                                                    <TextBox Text="{Binding CamRtspUrl}" FontSize="10"/>
+                                                    <TextBlock Text="Kênh Camera (Channel - mặc định 1):" Style="{StaticResource LabelStyle}"/>
+                                                    <TextBox Text="{Binding CamChannel}"/>
                                                 </StackPanel>
                                             </StackPanel>
                                         </GroupBox>
