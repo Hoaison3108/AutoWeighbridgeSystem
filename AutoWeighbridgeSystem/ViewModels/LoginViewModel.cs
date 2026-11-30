@@ -21,10 +21,10 @@ namespace AutoWeighbridgeSystem.ViewModels
         private readonly IUserNotificationService _notificationService;
 
         [ObservableProperty]
-        private string _username = "";
+        private string _username = "admin";
 
         [ObservableProperty]
-        private string _password = "";
+        private string _password = "123";
 
         [ObservableProperty]
         private string _errorMessage = "";

@@ -24,6 +24,11 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- Nhúng font LED 7 đoạn DSEG7 Classic cho mặt số đồng hồ cân -->
+    <Resource Include="Resources\Fonts\**\*.ttf" />
+  </ItemGroup>
+
+  <ItemGroup>
     <!-- Hopeland RFID SDK (x86 native DLL) -->
     <Reference Include="RFIDReaderAPI">
       <HintPath>Libs\RFIDReaderAPI.dll</HintPath>

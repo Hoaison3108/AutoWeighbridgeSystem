@@ -322,7 +322,9 @@
                                 <TextBlock Text="TRỌNG LƯỢNG (KG)" FontSize="10" Foreground="#555" FontWeight="Bold"/>
                                 <Ellipse Style="{StaticResource StabilityLightStyle}" Width="12" Height="12" HorizontalAlignment="Right"/>
                             </Grid>
-                            <TextBlock Text="{Binding WeightDisplay}" FontSize="52" FontFamily="Consolas" FontWeight="Bold" Foreground="#00E676" HorizontalAlignment="Center" Margin="0,-5,0,0">
+                            <TextBlock Text="{Binding WeightDisplay}" FontSize="52" 
+                                       FontFamily="pack://application:,,,/AutoWeighbridgeSystem;component/Resources/Fonts/#DSEG7 Classic, Consolas" 
+                                       FontWeight="Bold" Foreground="#00E676" HorizontalAlignment="Center" Margin="0,-5,0,0">
                                 <TextBlock.Effect>
                                     <DropShadowEffect Color="#00E676" BlurRadius="10" ShadowDepth="0"/>
                                 </TextBlock.Effect>
@@ -504,9 +506,6 @@
                                          Margin="0,0,8,0" VerticalAlignment="Center"/>
                                 <TextBlock Text="CAMERA QUAN SÁT XE" Foreground="#E6EDF3" FontSize="11" FontWeight="Bold"/>
                             </StackPanel>
-
-                            <TextBlock Text="{Binding CameraStatus}" Foreground="#FFD54F" FontSize="11" FontWeight="SemiBold"
-                                       HorizontalAlignment="Right" VerticalAlignment="Center"/>
                         </Grid>
                     </Border>
 

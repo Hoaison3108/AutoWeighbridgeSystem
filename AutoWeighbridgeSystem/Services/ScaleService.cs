@@ -25,6 +25,7 @@ namespace AutoWeighbridgeSystem.Services
         // =========================================================================
         // PHẦN CỨNG
         // =========================================================================
+        private readonly object _portLock = new object();
         private SerialPort? _serialPort;
         private IScaleProtocol? _protocol;
 
@@ -49,7 +50,7 @@ namespace AutoWeighbridgeSystem.Services
         // THROTTLING UI
         // =========================================================================
         private readonly Stopwatch _uiThrottleStopwatch = Stopwatch.StartNew();
-        private const int MinUiUpdateIntervalMs = 33; // ~30 FPS — đủ mượt, giảm 40% so với 50 FPS
+        private const int MinUiUpdateIntervalMs = 16; // ~60 FPS — mượt mà tối đa, bám sát thời gian thực 1:1
         private bool _lastBroadcastedStableState = false;
 
         // =========================================================================
@@ -98,6 +99,9 @@ namespace AutoWeighbridgeSystem.Services
 
         /// <summary><c>true</c> khi đầu cân đang kết nối bình thường.</summary>
         public bool IsConnected => _isConnected;
+
+        /// <summary><c>true</c> khi đang trong tiến trình tự động kết nối lại ngầm.</summary>
+        public bool IsReconnecting => _isReconnecting;
 
         /// <summary><c>true</c> nếu đầu cân bị vô hiệu hóa (cấu hình là 'None').</summary>
         public bool IsDisabled => _portName == "None";
@@ -229,11 +233,29 @@ namespace AutoWeighbridgeSystem.Services
 
             try
             {
+                // CHỐNG DỒN TOA (ANTI-CONGESTION BUFFER PURGE):
+                // Nếu buffer của Windows/Cáp USB đang bị ứ đọng > 40 bytes (tương đương 4-5 frame cũ bị nghẽn),
+                // ta đọc cạn toàn bộ, lấy frame mới nhất và xả sạch hàng đợi hệ điều hành để triệt tiêu độ trễ.
+                bool isCongested = false;
+                try
+                {
+                    if (_serialPort.BytesToRead > 40)
+                    {
+                        isCongested = true;
+                    }
+                }
+                catch { /* Port có thể vừa đóng */ }
+
                 string rawData;
                 lock (_incomingDataBuffer)
                 {
                     rawData = _serialPort.ReadExisting();
                     _incomingDataBuffer.Append(rawData);
+
+                    if (isCongested)
+                    {
+                        try { _serialPort.DiscardInBuffer(); } catch { }
+                    }
                 }
 
                 string currentBuffer;
@@ -294,10 +316,12 @@ namespace AutoWeighbridgeSystem.Services
         // THUẬT TOÁN TÍNH ĐỘ ỔN ĐỊNH
         // =========================================================================
 
+        private const int FastTrackStableSamples = 3;
+
         /// <summary>
-        /// Thuật toán chốt cân siêu tốc (Instant Lock):
-        /// 1. Nếu đầu cân báo ỔN ĐỊNH (P+): Chốt ngay lập tức, không qua bộ đệm.
-        /// 2. Nếu đầu cân báo DAO ĐỘNG (@+): Gom 3 mẫu để tự chốt sớm nếu dao động cực nhỏ.
+        /// Thuật toán chốt cân siêu tốc (Fast-Track & Instant Lock):
+        /// 1. Nếu đầu cân phần cứng báo ỔN ĐỊNH (P+ / i00): Chỉ cần 3 mẫu liên tiếp đạt delta để chốt ngay (~0.2s).
+        /// 2. Nếu đầu cân báo DAO ĐỘNG (@+): Cần đủ 10 mẫu để tự chốt nếu dao động nằm trong ngưỡng cho phép.
         /// </summary>
         private void ProcessWeightStability(decimal weight, bool isHardwareStable)
         {
@@ -313,22 +337,20 @@ namespace AutoWeighbridgeSystem.Services
                     _weightBuffer.Enqueue(weight);
                     if (_weightBuffer.Count > _bufferSize) _weightBuffer.Dequeue();
 
-                    if (_weightBuffer.Count >= _bufferSize)
+                    if (isHardwareStable && _weightBuffer.Count >= FastTrackStableSamples)
                     {
-                        // Kiểm tra độ lệch Delta thực tế trong bộ đệm
+                        // FAST-TRACK: Nếu đầu cân phần cứng báo ỔN ĐỊNH (P+ hoặc i00),
+                        // chỉ cần 3 mẫu liên tiếp có độ biến thiên <= StabilityDelta là công nhận ổn định ngay (~0.2s).
+                        decimal fastDelta = _weightBuffer.TakeLast(FastTrackStableSamples).Max() -
+                                            _weightBuffer.TakeLast(FastTrackStableSamples).Min();
+                        IsScaleStable = (fastDelta <= _stabilityDelta);
+                    }
+                    else if (_weightBuffer.Count >= _bufferSize)
+                    {
+                        // Trường hợp đầu cân báo DAO ĐỘNG (@+ do xe nổ máy rung nhẹ):
+                        // Cần đủ cửa sổ trượt (10 mẫu) để đánh giá độ lệch thực tế
                         decimal delta = _weightBuffer.Max() - _weightBuffer.Min();
-
-                        if (isHardwareStable)
-                        {
-                            // Nếu đầu cân báo P+: Chốt ngay (vì phần cứng đã bảo đảm)
-                            IsScaleStable = true;
-                        }
-                        else
-                        {
-                            // Nếu đầu cân báo @+ (do xe nổ máy rung nhẹ): 
-                            // Vẫn cho phép chốt nếu dao động nằm trong ngưỡng cho phép (StabilityDelta)
-                            IsScaleStable = (delta <= _stabilityDelta);
-                        }
+                        IsScaleStable = (delta <= _stabilityDelta);
                     }
                     else
                     {
@@ -364,10 +386,10 @@ namespace AutoWeighbridgeSystem.Services
         /// </summary>
         public void ForceReconnect()
         {
-            if (_isConnected || _isReconnecting)
+            if (_isConnected && !_isReconnecting)
             {
                 Log.Warning("[SCALE] Watchdog yêu cầu Force Reconnect tại {Port}...", _portName);
-                HandleDisconnect();
+                Task.Run(() => HandleDisconnect());
             }
         }
 
@@ -382,6 +404,7 @@ namespace AutoWeighbridgeSystem.Services
 
             _isConnected = false;
             _isReconnecting = true;
+            IsScaleStable = false; // Lập tức tắt cờ ổn định để giao diện chuyển đèn đỏ cảnh báo
 
             Log.Warning("[SCALE] Phát hiện mất kết nối đầu cân tại {Port}. Bắt đầu thử kết nối lại...", _portName);
 
@@ -392,25 +415,38 @@ namespace AutoWeighbridgeSystem.Services
 
         /// <summary>
         /// Đóng port hiện tại một cách an toàn, unsubscribe events, bỏ qua mọi exception.
+        /// Sử dụng _portLock độc lập và chạy giải phóng trong nền để tuyệt đối không block UI Thread.
         /// </summary>
         private void SafeClosePort()
         {
-            lock (_weightLock) // Tái sử dụng lock để bảo vệ _serialPort
+            lock (_portLock)
             {
                 try
                 {
                     if (_serialPort != null)
                     {
-                        _serialPort.DataReceived -= SerialPort_DataReceived;
-                        _serialPort.ErrorReceived -= SerialPort_ErrorReceived;
-                        if (_serialPort.IsOpen)
+                        var portToClose = _serialPort;
+                        _serialPort = null; // Gỡ tham chiếu tức thì để tránh xung đột
+
+                        portToClose.DataReceived -= SerialPort_DataReceived;
+                        portToClose.ErrorReceived -= SerialPort_ErrorReceived;
+
+                        // Chạy Close/Dispose trong task nền — nếu driver USB Windows bị treo,
+                        // luồng chính và đồng hồ giao diện vẫn chạy mượt mà 60 FPS không bao giờ bị đơ
+                        Task.Run(() =>
                         {
-                            try { _serialPort.DiscardInBuffer(); } catch { }
-                            try { _serialPort.DiscardOutBuffer(); } catch { }
-                            _serialPort.Close();
-                        }
-                        _serialPort.Dispose();
-                        _serialPort = null;
+                            try
+                            {
+                                if (portToClose.IsOpen)
+                                {
+                                    try { portToClose.DiscardInBuffer(); } catch { }
+                                    try { portToClose.DiscardOutBuffer(); } catch { }
+                                    portToClose.Close();
+                                }
+                                portToClose.Dispose();
+                            }
+                            catch { /* Bỏ qua — port có thể đã lỗi */ }
+                        });
                     }
                 }
                 catch { /* Bỏ qua — port có thể đã ở trạng thái lỗi */ }

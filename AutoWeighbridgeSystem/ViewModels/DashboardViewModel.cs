@@ -257,7 +257,9 @@ namespace AutoWeighbridgeSystem.ViewModels
             if (IsWeightLocked) return;
             _pendingDisplayWeight = weight;
             _pendingDisplayStable = isStable;
-            Application.Current?.Dispatcher.BeginInvoke(_updateWeightDisplayAction, DispatcherPriority.DataBind);
+            // Dùng DispatcherPriority.Render để vẽ số cân ngay lập tức cùng nhịp GPU/Màn hình,
+            // không bị hoãn lại sau các tác vụ render của Camera Hikvision Live View.
+            Application.Current?.Dispatcher.BeginInvoke(_updateWeightDisplayAction, DispatcherPriority.Render);
         }
 
         private void OnBackgroundDataChanged(string successMessage, WeighingTicket? ticket)
@@ -372,7 +374,14 @@ namespace AutoWeighbridgeSystem.ViewModels
         private void OnCameraMessageRequested(string message, bool autoHide) => ShowCameraMessage(message, autoHide);
         private void OnRfidCaptured(string cardId, string locationLabel) { RfidInput = cardId; RfidLocationLabel = locationLabel; }
         private void OnPendingTimeoutStartRequested() => _coordinator.RequestPendingTimeout();
-        private void OnHardwareStatusChanged(string device, HardwareConnectionStatus status) => HardwareStatus.UpdateStatus(device, status);
+        private void OnHardwareStatusChanged(string device, HardwareConnectionStatus status)
+        {
+            HardwareStatus.UpdateStatus(device, status);
+            if (device == "Scale" && (status == HardwareConnectionStatus.Offline || status == HardwareConnectionStatus.Reconnecting))
+            {
+                IsScaleStable = false; // Khi đầu cân mất kết nối, lập tức chuyển đèn ổn định sang Đỏ
+            }
+        }
         private void OnAlarmHardwareStatusChanged(HardwareConnectionStatus status) => HardwareStatus.UpdateStatus("Alarm", status);
         public void NotifyCameraStatus(HardwareConnectionStatus status) => HardwareStatus.UpdateStatus("Camera", status);
 

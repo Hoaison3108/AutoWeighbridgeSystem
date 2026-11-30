@@ -43,27 +43,30 @@ namespace AutoWeighbridgeSystem.Services.Protocols
         /// </remarks>
         public (decimal Weight, bool IsHardwareStable, string Remainder)? TryExtractFrame(string buffer)
         {
-            // Tìm frame hợp lệ từ cuối lên — lấy tín hiệu mới nhất trong buffer
-            int pIndex      = buffer.LastIndexOf("P+");
-            int aIndex      = buffer.LastIndexOf("@+");
-            int targetIndex = Math.Max(pIndex, aIndex);
-
-            // Chưa đủ frame hoàn chỉnh
-            if (targetIndex == -1 || targetIndex + 8 > buffer.Length)
+            if (string.IsNullOrEmpty(buffer))
                 return null;
 
-            // Cắt lấy 6 chữ số sau cờ (ví dụ: "P+031790" → "031790")
-            string weightStr = buffer.Substring(targetIndex + 2, 6);
+            // Quét ngược từ cuối buffer để tìm frame HOÀN CHỈNH mới nhất (đủ 8 ký tự và parse được số).
+            // Cơ chế này loại bỏ hoàn toàn độ trễ khi frame đuôi chỉ mới nhận dở dang (ví dụ: "@+01" ở cuối).
+            int searchLimit = buffer.Length - 8;
+            for (int i = searchLimit; i >= 0; i--)
+            {
+                bool isP = (buffer[i] == 'P' && buffer[i + 1] == '+');
+                bool isA = (buffer[i] == '@' && buffer[i + 1] == '+');
 
-            if (!decimal.TryParse(weightStr, out decimal weight))
-                return null;
+                if (isP || isA)
+                {
+                    string weightStr = buffer.Substring(i + 2, 6);
+                    if (decimal.TryParse(weightStr, out decimal weight))
+                    {
+                        bool isHardwareStable = isP; // P+ → ổn định, @+ → dao động
+                        string remainder = buffer.Substring(i + 8);
+                        return (weight, isHardwareStable, remainder);
+                    }
+                }
+            }
 
-            bool isHardwareStable = (targetIndex == pIndex); // P+ → ổn định, @+ → dao động
-
-            // Phần dư: byte chưa xử lý sau frame 8 ký tự
-            string remainder = buffer.Substring(targetIndex + 8);
-
-            return (weight, isHardwareStable, remainder);
+            return null;
         }
     }
 }

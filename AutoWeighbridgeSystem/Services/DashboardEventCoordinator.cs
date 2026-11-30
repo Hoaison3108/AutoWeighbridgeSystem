@@ -377,9 +377,9 @@ namespace AutoWeighbridgeSystem.Services
                     // Nếu port vẫn mở thì chỉ chuyển sang màu Vàng (Standby), không báo Đỏ
                     _scaleDataReceived = false;
                     
-                    // CHỦ ĐỘNG RECONNECT: Nếu cổng vẫn báo Open nhưng 5s không có dữ liệu,
+                    // CHỦ ĐỘNG RECONNECT: Nếu cổng vẫn báo Open nhưng 5s không có dữ liệu (và không phải đang trong tiến trình reconnect),
                     // khả năng cao là chip USB-Serial đã bị "treo" do nhiễu điện.
-                    if (_scaleService.IsConnected)
+                    if (_scaleService.IsConnected && !_scaleService.IsReconnecting)
                     {
                         Log.Warning("[COORDINATOR] Phát hiện im lặng tín hiệu tại {Port}. Yêu cầu tái kết nối chủ động...", _scaleService.PortName);
                         _scaleService.ForceReconnect();
@@ -464,7 +464,7 @@ namespace AutoWeighbridgeSystem.Services
             Application.Current?.Dispatcher?.InvokeAsync(() =>
             {
                 HardwareStatusChanged?.Invoke("Scale", HardwareConnectionStatus.Offline);
-                FormResetRequested?.Invoke("⚠️ ĐẦU CÂN MẤT KẾT NỐI! Đang thử kết nối lại...");
+                FormResetRequested?.Invoke(string.Empty);
             });
         }
 
@@ -477,7 +477,6 @@ namespace AutoWeighbridgeSystem.Services
             Application.Current?.Dispatcher?.InvokeAsync(() =>
             {
                 HardwareStatusChanged?.Invoke("Scale", HardwareConnectionStatus.Connecting);
-                CameraMessageRequested?.Invoke("✅ ĐẦU CÂN ĐÃ KẾT NỐI LẠI!", true);
             });
         }
 
@@ -489,7 +488,6 @@ namespace AutoWeighbridgeSystem.Services
             Application.Current?.Dispatcher?.InvokeAsync(() =>
             {
                 HardwareStatusChanged?.Invoke("Scale", HardwareConnectionStatus.Reconnecting);
-                CameraMessageRequested?.Invoke($"🔄 ĐẦU CÂN: Đang thử kết nối lại lần {attempt}...", false);
             });
         }
 
@@ -499,7 +497,6 @@ namespace AutoWeighbridgeSystem.Services
             Application.Current?.Dispatcher?.InvokeAsync(() =>
             {
                 HardwareStatusChanged?.Invoke(roleName, HardwareConnectionStatus.Offline);
-                CameraMessageRequested?.Invoke($"⚠️ RFID {roleName} MẤT KẾT NỐI! Đang thử kết nối lại...", false);
             });
         }
 
@@ -509,7 +506,6 @@ namespace AutoWeighbridgeSystem.Services
             Application.Current?.Dispatcher.InvokeAsync(() =>
             {
                 HardwareStatusChanged?.Invoke(roleName, HardwareConnectionStatus.Online);
-                CameraMessageRequested?.Invoke($"✅ RFID {roleName} ĐÃ KẾT NỐI LẠI!", true);
             });
         }
 

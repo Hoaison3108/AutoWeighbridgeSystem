@@ -63,6 +63,8 @@ namespace AutoWeighbridgeSystem.Services
                         
                         if ((DateTime.Now - _lastScaleDataReceivedTime).TotalSeconds > hardwareWatchdogSeconds)
                         {
+                            // Reset mốc thời gian để tránh kích hoạt dồn dập mỗi 10 giây khi thiết bị đang ở trạng thái mất kết nối
+                            _lastScaleDataReceivedTime = DateTime.Now;
                             onSignalLost?.Invoke();
                         }
                     }

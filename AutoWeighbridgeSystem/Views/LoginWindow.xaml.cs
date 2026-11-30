@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text;
@@ -24,6 +24,15 @@ namespace AutoWeighbridgeSystem.Views
         {
             InitializeComponent();
             DataContext = viewModel;
+
+            // Đồng bộ mật khẩu mặc định vào PasswordBox khi cửa sổ hiển thị
+            this.Loaded += (s, e) =>
+            {
+                if (!string.IsNullOrEmpty(viewModel.Password) && string.IsNullOrEmpty(txtPassword.Password))
+                {
+                    txtPassword.Password = viewModel.Password;
+                }
+            };
 
             // Truyền Action đóng cửa sổ cho ViewModel để nó có thể tự tắt sau khi login thành công
             if (viewModel.CloseAction == null)

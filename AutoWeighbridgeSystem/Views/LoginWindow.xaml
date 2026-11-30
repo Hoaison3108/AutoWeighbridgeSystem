@@ -39,7 +39,7 @@
                            HorizontalAlignment="Center" Margin="0,0,0,10" 
                            TextWrapping="Wrap" TextAlignment="Center" Height="35" FontSize="12"/>
 
-                <Button Command="{Binding LoginCommand}" 
+                <Button Command="{Binding LoginCommand}" IsDefault="True"
                         Content="ĐĂNG NHẬP" Height="42" FontSize="15" FontWeight="Bold" Foreground="White" Cursor="Hand">
                     <Button.Style>
                         <Style TargetType="Button">

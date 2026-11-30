@@ -67,36 +67,39 @@ namespace AutoWeighbridgeSystem.Services.Protocols
             if (string.IsNullOrEmpty(buffer))
                 return null;
 
-            // Tìm vị trí cuối cùng của ký tự bắt đầu 'i'
-            int iPos = buffer.LastIndexOf('i');
+            // Quét ngược từ cuối buffer để tìm frame 'i' HOÀN CHỈNH mới nhất (tối thiểu 15 ký tự từ 'i').
+            // Cơ chế này loại bỏ độ trễ khi frame kế tiếp chỉ mới gửi đến dở dang ký tự 'i'.
+            int searchLimit = buffer.Length - 15;
+            for (int iPos = searchLimit; iPos >= 0; iPos--)
+            {
+                if (buffer[iPos] != 'i') continue;
 
-            // Chưa đủ frame hoàn chỉnh (tối thiểu 15 ký tự từ 'i')
-            if (iPos == -1 || iPos + 15 > buffer.Length)
-                return null;
+                // Bóc tách Frame: i(1) + SS(2) + SP(1) + WWWWW(5) + SPx5(5) + T(1)
+                char s1 = buffer[iPos + 1];
+                char s2 = buffer[iPos + 2];
+                char sp = buffer[iPos + 3];
 
-            // Bóc tách Frame: i(1) + SS(2) + SP(1) + WWWWW(5) + SPx5(5) + T(1)
-            char s1 = buffer[iPos + 1];
-            char s2 = buffer[iPos + 2];
-            char sp = buffer[iPos + 3];
+                // Kiểm tra format cơ bản để tránh nhiễu
+                if (!IsHexChar(s1) || !IsHexChar(s2) || sp != ' ')
+                    continue;
 
-            // Kiểm tra format cơ bản để tránh nhiễu
-            if (!IsHexChar(s1) || !IsHexChar(s2) || sp != ' ')
-                return null;
+                string weightStr = buffer.Substring(iPos + 4, 5);
+                if (!decimal.TryParse(weightStr, out decimal weight))
+                    continue;
 
-            string weightStr = buffer.Substring(iPos + 4, 5);
-            if (!decimal.TryParse(weightStr, out decimal weight))
-                return null;
+                // Giải mã trạng thái (Status Byte): Bit 7 = 0 là ổn định
+                int statusVal = (HexVal(s1) << 4) | HexVal(s2);
+                
+                // i00 -> Ổn định (Stable), i80 -> Dao động (Motion)
+                bool hwStableFlag = (statusVal & 0x80) == 0; 
 
-            // Giải mã trạng thái (Status Byte): Bit 7 = 0 là ổn định
-            int statusVal = (HexVal(s1) << 4) | HexVal(s2);
-            
-            // i00 -> Ổn định (Stable), i80 -> Dao động (Motion)
-            bool hwStableFlag = (statusVal & 0x80) == 0; 
+                // Phần dư: Dữ liệu chưa xử lý nằm sau frame 15 ký tự
+                string remainder = buffer.Substring(iPos + 15);
+                
+                return (weight, hwStableFlag, remainder);
+            }
 
-            // Phần dư: Dữ liệu chưa xử lý nằm sau frame 15 ký tự
-            string remainder = buffer.Substring(iPos + 15);
-            
-            return (weight, hwStableFlag, remainder);
+            return null;
         }
 
         // =========================================================================
