@@ -92,87 +92,17 @@ namespace AutoWeighbridgeSystem.Services
         }
 
         /// <summary>
-        /// Bắt đầu phát luồng Live View lên cửa sổ Win32 HWND (PictureBox)
+        /// Bắt đầu phát luồng Live View lên cửa sổ Win32 HWND (PictureBox).
+        /// [PLAN-340] Chạy toàn bộ hàm C++ blocking của Hikvision SDK trên ThreadPool để không bao giờ gây đơ UI WPF.
         /// </summary>
         public async Task<bool> StartRealPlayAsync(IntPtr windowHandle)
         {
             if (windowHandle == IntPtr.Zero || _isDisposed) return false;
 
-            await _lock.WaitAsync();
+            await _lock.WaitAsync().ConfigureAwait(false);
             try
             {
-                if (!Initialize())
-                {
-                    HardwareStatusChanged?.Invoke(HardwareConnectionStatus.Offline);
-                    return false;
-                }
-
-                // Nếu đang phát đúng vào handle này rồi thì giữ nguyên
-                if (_realPlayHandle >= 0 && _currentPlayWnd == windowHandle)
-                {
-                    return true;
-                }
-
-                // Dừng phát luồng cũ nếu có
-                if (_realPlayHandle >= 0)
-                {
-                    CHCNetSDK.NET_DVR_StopRealPlay(_realPlayHandle);
-                    _realPlayHandle = -1;
-                    _currentPlayWnd = IntPtr.Zero;
-                }
-
-                var (ip, port, user, pass, channel) = GetCameraSettings();
-                if (string.IsNullOrEmpty(ip) || ip == "None")
-                {
-                    HardwareStatusChanged?.Invoke(HardwareConnectionStatus.Disabled);
-                    return false;
-                }
-
-                // Đăng nhập camera nếu chưa có session
-                if (_userId < 0)
-                {
-                    HardwareStatusChanged?.Invoke(HardwareConnectionStatus.Connecting);
-                    var deviceInfo = new CHCNetSDK.NET_DVR_DEVICEINFO_V30();
-                    _userId = CHCNetSDK.NET_DVR_Login_V30(ip, (short)port, user, pass, ref deviceInfo);
-
-                    if (_userId < 0)
-                    {
-                        uint err = CHCNetSDK.NET_DVR_GetLastError();
-                        Log.Warning("[CAMERA] Đăng nhập Camera tại {Ip}:{Port} thất bại. Mã lỗi: {ErrorCode}", ip, port, err);
-                        HardwareStatusChanged?.Invoke(HardwareConnectionStatus.Offline);
-                        return false;
-                    }
-
-                    Log.Information("[CAMERA] Đăng nhập Camera thành công tại {Ip}:{Port} (UserID={UserId})", ip, port, _userId);
-                }
-
-                // Bắt đầu Live View
-                var previewInfo = new CHCNetSDK.NET_DVR_PREVIEWINFO
-                {
-                    hPlayWnd = windowHandle,
-                    lChannel = channel,
-                    dwStreamType = 0, // 0: Main stream (Nét cao)
-                    dwLinkMode = 0,   // 0: TCP
-                    bBlocked = false,
-                    dwDisplayBufNum = 1
-                };
-
-                _realPlayHandle = CHCNetSDK.NET_DVR_RealPlay_V40(_userId, ref previewInfo, null!, IntPtr.Zero);
-                if (_realPlayHandle >= 0)
-                {
-                    _currentPlayWnd = windowHandle;
-                    Log.Information("[CAMERA] ✅ Bắt đầu Live View thành công qua SDK (RealHandle={Handle}, HWND={Wnd})", _realPlayHandle, windowHandle);
-                    HardwareStatusChanged?.Invoke(HardwareConnectionStatus.Online);
-                    Reconnected?.Invoke(this, EventArgs.Empty);
-                    return true;
-                }
-                else
-                {
-                    uint err = CHCNetSDK.NET_DVR_GetLastError();
-                    Log.Warning("[CAMERA] Khởi động RealPlay thất bại. Mã lỗi: {ErrorCode}", err);
-                    HardwareStatusChanged?.Invoke(HardwareConnectionStatus.Offline);
-                    return false;
-                }
+                return await Task.Run(() => StartRealPlayInternal(windowHandle)).ConfigureAwait(false);
             }
             catch (Exception ex)
             {
@@ -186,18 +116,119 @@ namespace AutoWeighbridgeSystem.Services
             }
         }
 
-        public void StopRealPlay()
+        private bool StartRealPlayInternal(IntPtr windowHandle)
         {
-            _lock.Wait();
+            if (_isDisposed) return false;
+
+            if (!Initialize())
+            {
+                HardwareStatusChanged?.Invoke(HardwareConnectionStatus.Offline);
+                return false;
+            }
+
+            // Nếu đang phát đúng vào handle này rồi thì giữ nguyên
+            if (_realPlayHandle >= 0 && _currentPlayWnd == windowHandle)
+            {
+                return true;
+            }
+
+            // Dừng phát luồng cũ nếu có
+            if (_realPlayHandle >= 0)
+            {
+                CHCNetSDK.NET_DVR_StopRealPlay(_realPlayHandle);
+                _realPlayHandle = -1;
+                _currentPlayWnd = IntPtr.Zero;
+            }
+
+            var (ip, port, user, pass, channel) = GetCameraSettings();
+            if (string.IsNullOrEmpty(ip) || ip == "None")
+            {
+                HardwareStatusChanged?.Invoke(HardwareConnectionStatus.Disabled);
+                return false;
+            }
+
+            // Đăng nhập camera nếu chưa có session
+            if (_userId < 0)
+            {
+                HardwareStatusChanged?.Invoke(HardwareConnectionStatus.Connecting);
+                var deviceInfo = new CHCNetSDK.NET_DVR_DEVICEINFO_V30();
+                _userId = CHCNetSDK.NET_DVR_Login_V30(ip, (short)port, user, pass, ref deviceInfo);
+
+                if (_userId < 0)
+                {
+                    uint err = CHCNetSDK.NET_DVR_GetLastError();
+                    Log.Warning("[CAMERA] Đăng nhập Camera tại {Ip}:{Port} thất bại. Mã lỗi: {ErrorCode}", ip, port, err);
+                    HardwareStatusChanged?.Invoke(HardwareConnectionStatus.Offline);
+                    return false;
+                }
+
+                Log.Information("[CAMERA] Đăng nhập Camera thành công tại {Ip}:{Port} (UserID={UserId})", ip, port, _userId);
+            }
+
+            // Bắt đầu Live View
+            var previewInfo = new CHCNetSDK.NET_DVR_PREVIEWINFO
+            {
+                hPlayWnd = windowHandle,
+                lChannel = channel,
+                dwStreamType = 0, // 0: Main stream (Nét cao)
+                dwLinkMode = 0,   // 0: TCP
+                bBlocked = false,
+                dwDisplayBufNum = 1
+            };
+
+            _realPlayHandle = CHCNetSDK.NET_DVR_RealPlay_V40(_userId, ref previewInfo, null!, IntPtr.Zero);
+            if (_realPlayHandle >= 0)
+            {
+                _currentPlayWnd = windowHandle;
+                Log.Information("[CAMERA] ✅ Bắt đầu Live View thành công qua SDK (RealHandle={Handle}, HWND={Wnd})", _realPlayHandle, windowHandle);
+                HardwareStatusChanged?.Invoke(HardwareConnectionStatus.Online);
+                Reconnected?.Invoke(this, EventArgs.Empty);
+                return true;
+            }
+            else
+            {
+                uint err = CHCNetSDK.NET_DVR_GetLastError();
+                Log.Warning("[CAMERA] Khởi động RealPlay thất bại. Mã lỗi: {ErrorCode}", err);
+                HardwareStatusChanged?.Invoke(HardwareConnectionStatus.Offline);
+                return false;
+            }
+        }
+
+        /// <summary>
+        /// [PLAN-340] Dừng Live View bất đồng bộ trên ThreadPool — tuyệt đối không block UI Thread khi đóng/chuyển tab.
+        /// </summary>
+        public async Task StopRealPlayAsync()
+        {
+            if (_isDisposed) return;
+
+            await _lock.WaitAsync().ConfigureAwait(false);
             try
             {
-                if (_realPlayHandle >= 0)
-                {
-                    CHCNetSDK.NET_DVR_StopRealPlay(_realPlayHandle);
-                    Log.Information("[CAMERA] Đã dừng Live View (RealHandle={Handle})", _realPlayHandle);
-                    _realPlayHandle = -1;
-                    _currentPlayWnd = IntPtr.Zero;
-                }
+                await Task.Run(StopRealPlayInternal).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                Log.Warning(ex, "[CAMERA] Lỗi khi dừng RealPlay bất đồng bộ");
+            }
+            finally
+            {
+                _lock.Release();
+            }
+        }
+
+        public void StopRealPlay()
+        {
+            // [PLAN-340] Dùng timeout 500ms để tuyệt đối không treo cứng UI Thread nếu luồng Login đang chờ timeout 3s
+            if (!_lock.Wait(TimeSpan.FromMilliseconds(500)))
+            {
+                Log.Warning("[CAMERA] Bỏ qua khóa đồng bộ StopRealPlay do luồng kết nối khác đang chạy — đẩy dừng sang luồng nền.");
+                _ = StopRealPlayAsync();
+                return;
+            }
+
+            try
+            {
+                StopRealPlayInternal();
             }
             catch (Exception ex)
             {
@@ -209,32 +240,46 @@ namespace AutoWeighbridgeSystem.Services
             }
         }
 
+        private void StopRealPlayInternal()
+        {
+            if (_realPlayHandle >= 0)
+            {
+                CHCNetSDK.NET_DVR_StopRealPlay(_realPlayHandle);
+                Log.Information("[CAMERA] Đã dừng Live View (RealHandle={Handle})", _realPlayHandle);
+                _realPlayHandle = -1;
+                _currentPlayWnd = IntPtr.Zero;
+            }
+        }
+
         /// <summary>
         /// Khởi động lại kết nối Camera với cấu hình mới từ appsettings.json.
         /// </summary>
         public async Task<bool> ReconnectWithNewSettingsAsync()
         {
             IntPtr savedHwnd = IntPtr.Zero;
-            await _lock.WaitAsync();
+            await _lock.WaitAsync().ConfigureAwait(false);
             try
             {
                 savedHwnd = _currentPlayWnd;
 
-                if (_realPlayHandle >= 0)
+                await Task.Run(() =>
                 {
-                    CHCNetSDK.NET_DVR_StopRealPlay(_realPlayHandle);
-                    Log.Information("[CAMERA] Đã ngắt luồng RealPlay cũ.");
-                    _realPlayHandle = -1;
-                }
+                    if (_realPlayHandle >= 0)
+                    {
+                        CHCNetSDK.NET_DVR_StopRealPlay(_realPlayHandle);
+                        Log.Information("[CAMERA] Đã ngắt luồng RealPlay cũ.");
+                        _realPlayHandle = -1;
+                    }
 
-                if (_userId >= 0)
-                {
-                    CHCNetSDK.NET_DVR_Logout(_userId);
-                    Log.Information("[CAMERA] Đã đăng xuất session cũ (UserId={UserId}).", _userId);
-                    _userId = -1;
-                }
+                    if (_userId >= 0)
+                    {
+                        CHCNetSDK.NET_DVR_Logout(_userId);
+                        Log.Information("[CAMERA] Đã đăng xuất session cũ (UserId={UserId}).", _userId);
+                        _userId = -1;
+                    }
 
-                _currentPlayWnd = IntPtr.Zero;
+                    _currentPlayWnd = IntPtr.Zero;
+                }).ConfigureAwait(false);
             }
             catch (Exception ex)
             {
@@ -247,7 +292,7 @@ namespace AutoWeighbridgeSystem.Services
 
             if (savedHwnd != IntPtr.Zero)
             {
-                return await StartRealPlayAsync(savedHwnd);
+                return await StartRealPlayAsync(savedHwnd).ConfigureAwait(false);
             }
 
             return false;

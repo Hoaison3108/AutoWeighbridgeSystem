@@ -192,18 +192,21 @@ namespace AutoWeighbridgeSystem.Services
                 // Khoảng chờ an toàn để Windows OS và Driver USB-Serial nhả hoàn toàn handle cũ
                 Thread.Sleep(300);
 
-                _serialPort = new SerialPort(_portName, _baudRate, _parity, _dataBits, _stopBits)
+                lock (_portLock)
                 {
-                    Encoding = Encoding.ASCII,
-                    ReadTimeout = 500,
-                    ReceivedBytesThreshold = 1,
-                    DtrEnable = true,
-                    RtsEnable = true
-                };
+                    _serialPort = new SerialPort(_portName, _baudRate, _parity, _dataBits, _stopBits)
+                    {
+                        Encoding = Encoding.ASCII,
+                        ReadTimeout = 500,
+                        ReceivedBytesThreshold = 1,
+                        DtrEnable = true,
+                        RtsEnable = true
+                    };
 
-                _serialPort.DataReceived += SerialPort_DataReceived;
-                _serialPort.ErrorReceived += SerialPort_ErrorReceived;
-                _serialPort.Open();
+                    _serialPort.DataReceived += SerialPort_DataReceived;
+                    _serialPort.ErrorReceived += SerialPort_ErrorReceived;
+                    _serialPort.Open();
+                }
 
                 _isConnected = true;
                 Log.Information("[SCALE] Đã kết nối đầu cân chuẩn {Protocol} tại {Port}", _protocol.ProtocolName, _portName);
@@ -211,8 +214,18 @@ namespace AutoWeighbridgeSystem.Services
             }
             catch (Exception ex)
             {
+                // [PLAN-339] Nếu mở cổng thất bại lúc khởi động app, lập tức kích hoạt vòng lặp tự kết nối lại
+                // thay vì để đầu cân chết ngầm vĩnh viễn
                 _isConnected = false;
-                Log.Error(ex, "[SCALE] Lỗi khởi tạo cổng {Port}", _portName);
+                IsScaleStable = false;
+                Log.Error(ex, "[SCALE] Lỗi khởi tạo cổng {Port}. Kích hoạt vòng lặp tự động kết nối lại...", _portName);
+                SafeClosePort();
+                Disconnected?.Invoke();
+                if (!_isReconnecting)
+                {
+                    _isReconnecting = true;
+                    StartReconnectLoop();
+                }
             }
         }
 
@@ -386,7 +399,7 @@ namespace AutoWeighbridgeSystem.Services
         /// </summary>
         public void ForceReconnect()
         {
-            if (_isConnected && !_isReconnecting)
+            if (!_isReconnecting && !IsDisabled)
             {
                 Log.Warning("[SCALE] Watchdog yêu cầu Force Reconnect tại {Port}...", _portName);
                 Task.Run(() => HandleDisconnect());
@@ -509,8 +522,11 @@ namespace AutoWeighbridgeSystem.Services
                             testPort.DataReceived += SerialPort_DataReceived;
                             testPort.ErrorReceived += SerialPort_ErrorReceived;
 
-                            // Thành công
-                            _serialPort = testPort;
+                            // Thành công — bọc trong _portLock tránh race condition với SafeClosePort()
+                            lock (_portLock)
+                            {
+                                _serialPort = testPort;
+                            }
                             _isConnected = true;
                             _isReconnecting = false;
 

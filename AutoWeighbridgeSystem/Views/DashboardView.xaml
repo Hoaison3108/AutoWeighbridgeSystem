@@ -493,26 +493,32 @@
             <Border Grid.Column="1" Background="#0A0E17" CornerRadius="12" BorderBrush="#333" BorderThickness="2" ClipToBounds="True">
                 <Grid>
                     <Grid.RowDefinitions>
-                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="32"/>
                         <RowDefinition Height="*"/>
                     </Grid.RowDefinitions>
 
-                    <!-- Thanh Header OSD hiển thị trạng thái Camera chuyên nghiệp -->
-                    <Border Grid.Row="0" Background="#161B22" BorderBrush="#30363D" BorderThickness="0,0,0,1" Padding="12,6">
+                    <!-- Thanh Header OSD cố định chiều cao 32px chống giật nhảy khung hình Camera (PLAN-338) -->
+                    <Border Grid.Row="0" Background="#161B22" BorderBrush="#30363D" BorderThickness="0,0,0,1" Padding="12,0">
                         <Grid>
-                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+
+                            <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
                                 <Ellipse Width="8" Height="8" 
                                          Fill="{Binding HardwareStatus.Camera, Converter={StaticResource HardwareStatusToColorConverter}}" 
                                          Margin="0,0,8,0" VerticalAlignment="Center"/>
                                 <TextBlock Text="CAMERA QUAN SÁT XE" Foreground="#E6EDF3" FontSize="11" FontWeight="Bold"/>
                             </StackPanel>
 
-                            <!-- Hướng dẫn vận hành tinh tế (Tự động ẩn khi không có thông điệp, font size 10px) -->
-                            <Border HorizontalAlignment="Right" VerticalAlignment="Center" 
+                            <!-- Hướng dẫn vận hành 1 dòng tinh tế (Tự động ẩn khi không có thông điệp, font size 10px) -->
+                            <Border Grid.Column="1" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="12,0,0,0"
                                     Background="#1F242C" BorderBrush="#854D0E" BorderThickness="1" CornerRadius="4" 
                                     Padding="8,2"
                                     Visibility="{Binding CameraMessage, Converter={StaticResource StringToVisibilityConverter}}">
-                                <TextBlock Text="{Binding CameraMessage}" Foreground="#FBBF24" FontSize="10" FontWeight="SemiBold"/>
+                                <TextBlock Text="{Binding CameraMessage}" Foreground="#FBBF24" FontSize="10" FontWeight="SemiBold"
+                                           TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"/>
                             </Border>
                         </Grid>
                     </Border>

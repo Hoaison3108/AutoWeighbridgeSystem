@@ -40,11 +40,11 @@ namespace AutoWeighbridgeSystem.Services
                 // Chuẩn hóa biển số trước khi đẩy xuống tầng Database
                 string formattedPlate = request.LicensePlate.FormatLicensePlate();
 
-                // Truyền trực tiếp định dạng chuỗi
-                // Để vehicleId bằng 0 sẽ ép WeighingBusinessService tự tìm kiếm Vehicle thật dưới Database
+                // [PLAN-339] Truyền VehicleId thật (nếu có từ RFID); trường hợp lưu thủ công (0)
+                // WeighingBusinessService sẽ tự tra cứu VehicleId theo biển số dưới Database
                 var result = await _weighingBusiness.ProcessWeighingAsync(
                     formattedPlate,
-                    0, 
+                    request.VehicleId, 
                     request.CustomerName,
                     request.ProductName,
                     request.FinalWeight,
@@ -75,7 +75,8 @@ namespace AutoWeighbridgeSystem.Services
         string CustomerName,
         string ProductName,
         decimal FinalWeight,
-        bool IsOnePassMode);
+        bool IsOnePassMode,
+        int VehicleId = 0);
 
     /// <summary>Kết quả trả về sau khi thực thi <see cref="DashboardSaveService.ExecuteSaveAsync"/>.</summary>
     public sealed record DashboardSaveResult

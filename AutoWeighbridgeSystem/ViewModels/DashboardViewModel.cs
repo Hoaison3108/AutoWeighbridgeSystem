@@ -216,7 +216,7 @@ namespace AutoWeighbridgeSystem.ViewModels
 
         public void StopCameraStream()
         {
-            _cameraService.StopRealPlay();
+            _ = _cameraService.StopRealPlayAsync();
         }
 
         private void OnCameraHardwareStatusChanged(HardwareConnectionStatus status)
@@ -318,13 +318,14 @@ namespace AutoWeighbridgeSystem.ViewModels
 
         private async Task ShowSuccessAndResetFormAsync(string successMessage, WeighingTicket? ticket = null)
         {
-            // 1. Hiện thông báo lên Overlay (đứng yên không tự ẩn)
+            // [PLAN-339] Triệt tiêu Race Condition cân nối đuôi:
+            // 1. Hiện thông báo chốt cân 1 dòng với autoHide = true (tự ẩn sau 4s, hoặc tự nhường chỗ ngay nếu xe B quẹt thẻ)
             if (!string.IsNullOrEmpty(successMessage))
             {
-                ShowCameraMessage(successMessage, false);
+                ShowCameraMessage(successMessage, autoHide: true);
             }
             
-            // 2. Cập nhật danh sách vé phía dưới cục bộ hoặc nạp lại từ DB nếu không có ticket
+            // 2. Cập nhật bảng lịch sử phiếu tức thì
             if (ticket != null)
             {
                 UpdateRecentTicketsLocally(ticket);
@@ -334,14 +335,9 @@ namespace AutoWeighbridgeSystem.ViewModels
                 await LoadRecentTicketsAsync();
             }
             
-            // 3. Chờ đúng 2 giây để người dùng đọc
-            if (!string.IsNullOrEmpty(successMessage))
-            {
-                await Task.Delay(2000);
-            }
-            
-            // 4. Dọn dẹp form (đồng thời ẩn Overlay)
-            ResetForm();
+            // 3. Dọn dẹp các ô nhập liệu ngay lập tức nếu chưa có xe nối đuôi mới trong hàng chờ
+            // Tuyệt đối KHÔNG delay 2s rồi gọi ClearPendingData() tránh xóa nhầm xe B vừa quẹt thẻ!
+            ClearFormInputsOnly();
         }
 
         private void UpdateRecentTicketsLocally(WeighingTicket ticket)
@@ -617,6 +613,23 @@ namespace AutoWeighbridgeSystem.ViewModels
 
         private CancellationTokenSource? _guidanceAutoHideCts;
 
+        /// <summary>
+        /// [PLAN-339] Dọn dẹp các ô hiển thị trên biểu mẫu sau khi lưu phiếu thành công.
+        /// Không đụng vào hàng chờ Coordinator và không xóa thông báo chốt cân đang hiển thị 4s,
+        /// đồng thời giữ nguyên nếu đã có xe nối đuôi mới vừa quẹt thẻ.
+        /// </summary>
+        private void ClearFormInputsOnly()
+        {
+            IsWeightLocked = false;
+            LockedWeight = 0;
+
+            if (_coordinator.HasPendingVehicle) return;
+
+            LicensePlate = "";
+            CustomerName = "";
+            RfidInput = "";
+        }
+
         private void ResetForm()
         {
             LicensePlate = ""; CustomerName = ""; RfidInput = "";
@@ -633,9 +646,14 @@ namespace AutoWeighbridgeSystem.ViewModels
             _guidanceAutoHideCts?.Cancel();
             _guidanceAutoHideCts = null;
 
-            CameraMessage = msg;
+            // [PLAN-338] Luôn gói gọn về đúng 1 dòng duy nhất để bảo vệ chiều cao thanh OSD Camera
+            string singleLineMsg = string.IsNullOrWhiteSpace(msg)
+                ? string.Empty
+                : msg.Replace("\r\n", " • ").Replace("\n", " • ").Trim();
 
-            if (autoHide && !string.IsNullOrWhiteSpace(msg))
+            CameraMessage = singleLineMsg;
+
+            if (autoHide && !string.IsNullOrWhiteSpace(singleLineMsg))
             {
                 _guidanceAutoHideCts = new CancellationTokenSource();
                 var token = _guidanceAutoHideCts.Token;
@@ -661,18 +679,21 @@ namespace AutoWeighbridgeSystem.ViewModels
         {
             _guidanceAutoHideCts?.Cancel();
             _guidanceAutoHideCts?.Dispose();
+            _rfidScanningDelayTimer?.Dispose();
+            _rfidScanningDelayTimer = null;
             _scaleService.WeightChanged -= OnScaleWeightChangedUiUpdate;
             _coordinator.FormResetRequested -= OnFormResetRequested;
             _coordinator.CameraMessageRequested -= OnCameraMessageRequested;
             _coordinator.RfidCaptured -= OnRfidCaptured;
             _coordinator.PendingTimeoutStartRequested -= OnPendingTimeoutStartRequested;
             _coordinator.HardwareStatusChanged -= OnHardwareStatusChanged;
+            _coordinator.RfidScanningStateChanged -= OnRfidScanningStateChanged;
             _alarmService.HardwareStatusChanged -= OnAlarmHardwareStatusChanged;
             _automationService.DataChanged -= OnBackgroundDataChanged;
             _cameraService.HardwareStatusChanged        -= OnCameraHardwareStatusChanged;
             _cameraService.Reconnecting                 -= OnCameraReconnecting;
             _cameraService.Reconnected                  -= OnCameraReconnected;
-            _cameraService.StopRealPlay();
+            _ = _cameraService.StopRealPlayAsync();
             _calibrationTimer?.Dispose();
             _saveLock.Dispose();
         }

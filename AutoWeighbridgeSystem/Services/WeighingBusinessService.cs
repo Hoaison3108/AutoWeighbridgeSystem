@@ -110,11 +110,10 @@ namespace AutoWeighbridgeSystem.Services
                         return result;
                     }
 
-                    // Tạo phiếu và hoàn tất ngay lập tức
+                    // Tạo phiếu và hoàn tất ngay lập tức (giữ khóa nguyên tử từ lúc sinh mã tới khi SaveChangesAsync xong)
                     var onePassTicket = new WeighingTicket
                     {
-                        TicketID = await GenerateTicketIdAsync(db),
-                        VehicleId = vehicleId == 0 ? null : vehicleId, // null = xe chưa đăng ký
+                        VehicleId = vehicle.VehicleId, // [PLAN-339] Luôn gắn đúng khóa ngoại VehicleId từ bản ghi xe
                         LicensePlate = licensePlate,
                         CustomerName = customerName,
                         ProductName = productName,
@@ -128,13 +127,12 @@ namespace AutoWeighbridgeSystem.Services
                     // Chống số âm nếu bì khai báo lớn hơn số cân thực tế
                     if (onePassTicket.NetWeight < 0) onePassTicket.NetWeight = 0;
 
-                    db.WeighingTickets.Add(onePassTicket);
-                    await db.SaveChangesAsync();
+                    await AddTicketWithAtomicIdAsync(db, onePassTicket);
 
                     result.IsSuccess = true;
                     result.IsFirstWeighing = false; // Coi như đã hoàn thành
                     result.Ticket = onePassTicket;
-                    result.Message = $"CÂN 1 LẦN THÀNH CÔNG!\nNet: {onePassTicket.NetWeight:N0} KG (Thân: {tareWeight:N0} KG)";
+                    result.Message = $"Hàng: {onePassTicket.NetWeight:N0} KG • Bì: {tareWeight:N0} KG";
 
                     return result; // Kết thúc sớm luồng 1 lần
                 }
@@ -144,11 +142,19 @@ namespace AutoWeighbridgeSystem.Services
                 // ================================================================
                 if (openTicket == null)
                 {
+                    // [PLAN-339] Ánh xạ VehicleId thật cho phiếu cân 2 lần (giữ null chỉ khi xe vãng lai chưa đăng ký)
+                    int? resolvedVehicleId = vehicleId > 0
+                        ? vehicleId
+                        : await db.Vehicles
+                            .AsNoTracking()
+                            .Where(v => v.LicensePlate == licensePlate && !v.IsDeleted)
+                            .Select(v => (int?)v.VehicleId)
+                            .FirstOrDefaultAsync();
+
                     // Cân Lần 1...
                     var newTicket = new WeighingTicket
                     {
-                        TicketID = await GenerateTicketIdAsync(db),
-                        VehicleId = vehicleId == 0 ? null : vehicleId, // null = xe chưa đăng ký
+                        VehicleId = resolvedVehicleId,
                         LicensePlate = licensePlate,
                         CustomerName = customerName,
                         ProductName = productName,
@@ -157,8 +163,7 @@ namespace AutoWeighbridgeSystem.Services
                         TareWeight = 0,
                         NetWeight = 0
                     };
-                    db.WeighingTickets.Add(newTicket);
-                    await db.SaveChangesAsync();
+                    await AddTicketWithAtomicIdAsync(db, newTicket);
 
                     result.IsSuccess = true;
                     result.IsFirstWeighing = true;
@@ -214,14 +219,11 @@ namespace AutoWeighbridgeSystem.Services
             {
                 using var db = _dbContextFactory.CreateDbContext();
 
-                string ticketId = await GenerateTicketIdAsync(db);
                 decimal netWeight = grossWeight - tareWeight;
-                
-                var vehicleInfo = await db.Vehicles.AsNoTracking().FirstOrDefaultAsync(v => v.LicensePlate == licensePlate);
+                var vehicleInfo = await db.Vehicles.AsNoTracking().FirstOrDefaultAsync(v => v.LicensePlate == licensePlate && !v.IsDeleted);
 
                 var newTicket = new WeighingTicket
                 {
-                    TicketID = ticketId,
                     VehicleId = vehicleInfo?.VehicleId,
                     LicensePlate = licensePlate,
                     CustomerName = customerName,
@@ -235,12 +237,11 @@ namespace AutoWeighbridgeSystem.Services
                     Note = $"[NHẬP THỦ CÔNG - SỰ CỐ]: {reason}"
                 };
 
-                db.WeighingTickets.Add(newTicket);
-                await db.SaveChangesAsync();
+                await AddTicketWithAtomicIdAsync(db, newTicket);
 
                 result.IsSuccess = true;
-                result.Message = $"ĐÃ LƯU: {ticketId} ({netWeight:N0} kg)";
-                Log.Information("[WEIGHING-MANUAL] Tạo phiếu sự cố {TicketId} xe {Plate}. Net: {Net}", ticketId, licensePlate, netWeight);
+                result.Message = $"ĐÃ LƯU: {newTicket.TicketID} ({netWeight:N0} kg)";
+                Log.Information("[WEIGHING-MANUAL] Tạo phiếu sự cố {TicketId} xe {Plate}. Net: {Net}", newTicket.TicketID, licensePlate, netWeight);
             }
             catch (Exception ex)
             {
@@ -297,40 +298,52 @@ namespace AutoWeighbridgeSystem.Services
         }
 
         // =========================================================================
-        // HÀM BỔ TRỢ (Sinh mã tự động)
+        // HÀM BỔ TRỢ (Sinh mã tự động & Lưu nguyên tử — PLAN-340)
         // =========================================================================
+
         /// <summary>
-        /// Sinh mã phiếu cân theo định dạng <c>yyMMddxxx</c> (vd: 260416001).
-        /// Tìm mã lớn nhất trong ngày hiện tại và tăng lên 1.
+        /// [PLAN-340] Giữ <c>_ticketIdLock</c> xuyên suốt từ lúc đọc Max(TicketID) đến khi
+        /// <c>SaveChangesAsync()</c> commit xong xuống Database, triệt tiêu 100% nguy cơ
+        /// trùng khóa chính TicketID khi nhiều luồng lưu (Auto + Manual) chạy song song.
         /// </summary>
-        private async Task<string> GenerateTicketIdAsync(AppDbContext db)
+        private async Task AddTicketWithAtomicIdAsync(AppDbContext db, WeighingTicket ticket)
         {
-            // SemaphoreSlim(1,1): chỉ 1 luồng thực hiện đoạn đọc-tăng-trả về tại một thời điểm.
-            // Ngăn trường hợp 2 xe cân cùng lúc đọc được cùng MaxTicketId → sinh mã trùng.
-            await _ticketIdLock.WaitAsync();
+            await _ticketIdLock.WaitAsync().ConfigureAwait(false);
             try
             {
-                string prefix = DateTime.Now.ToString("yyMMdd");
-
-                var maxTicketId = await db.WeighingTickets
-                    .IgnoreQueryFilters()
-                    .Where(t => t.TicketID.StartsWith(prefix))
-                    .Select(t => (string?)t.TicketID)
-                    .MaxAsync();
-
-                int nextNum = 1;
-                if (!string.IsNullOrEmpty(maxTicketId) && maxTicketId.Length > prefix.Length)
-                {
-                    string suffix = maxTicketId.Substring(prefix.Length).Replace("-", "");
-                    if (int.TryParse(suffix, out int num))
-                        nextNum = num + 1;
-                }
-                return $"{prefix}{nextNum:D3}";
+                ticket.TicketID = await GenerateTicketIdNoLockAsync(db).ConfigureAwait(false);
+                db.WeighingTickets.Add(ticket);
+                await db.SaveChangesAsync().ConfigureAwait(false);
             }
             finally
             {
                 _ticketIdLock.Release();
             }
+        }
+
+        /// <summary>
+        /// Sinh mã phiếu cân theo định dạng <c>yyMMddxxx</c> (vd: 260416001).
+        /// Phải được gọi bên trong phạm vi khóa <see cref="_ticketIdLock"/>.
+        /// </summary>
+        private static async Task<string> GenerateTicketIdNoLockAsync(AppDbContext db)
+        {
+            string prefix = DateTime.Now.ToString("yyMMdd");
+
+            var maxTicketId = await db.WeighingTickets
+                .IgnoreQueryFilters()
+                .Where(t => t.TicketID.StartsWith(prefix))
+                .Select(t => (string?)t.TicketID)
+                .MaxAsync()
+                .ConfigureAwait(false);
+
+            int nextNum = 1;
+            if (!string.IsNullOrEmpty(maxTicketId) && maxTicketId.Length > prefix.Length)
+            {
+                string suffix = maxTicketId.Substring(prefix.Length).Replace("-", "");
+                if (int.TryParse(suffix, out int num))
+                    nextNum = num + 1;
+            }
+            return $"{prefix}{nextNum:D3}";
         }
     }
 }

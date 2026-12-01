@@ -210,8 +210,6 @@ namespace AutoWeighbridgeSystem.Services.RfidDrivers
             if (tag_Model != null)
             {
                 Interlocked.Exchange(ref _lastActivityUtcTicks, DateTime.UtcNow.Ticks);
-                Log.Information("[RFID-Hopeland] Callback OutPutTags: Result=0x{Result:X2}, EPC='{EPC}', RSSI={RSSI}, isReading={IsReading}",
-                    tag_Model.Result, tag_Model.EPC, tag_Model.RSSI, _isReading);
             }
 
             if (!_isReading) return;
@@ -223,13 +221,13 @@ namespace AutoWeighbridgeSystem.Services.RfidDrivers
             string epc = tag_Model.EPC.Replace(" ", "").ToUpperInvariant();
             if (string.IsNullOrEmpty(epc)) return;
 
-            // Chống dội thẻ (Deduplication) ở tầng driver
+            // Chống dội thẻ (Deduplication) ở tầng driver — chỉ ghi log sau khi vượt cooldown để tránh phình ổ đĩa (PLAN-340)
             DateTime now = DateTime.UtcNow;
             if (_epcCooldown.TryGetValue(epc, out DateTime lastTime))
             {
                 if ((now - lastTime).TotalMilliseconds < EpcCooldownMs)
                 {
-                    return; // Vẫn trong thời gian cooldown cho thẻ này -> Bỏ qua
+                    return; // Vẫn trong thời gian cooldown cho thẻ này -> Bỏ qua im lặng
                 }
             }
             _epcCooldown[epc] = now;
@@ -276,7 +274,7 @@ namespace AutoWeighbridgeSystem.Services.RfidDrivers
         public void EventUpload(RFIDReaderAPI.Models.CallBackEnum callBackType, object param)
         {
             Interlocked.Exchange(ref _lastActivityUtcTicks, DateTime.UtcNow.Ticks);
-            Log.Information("[RFID-Hopeland] Callback EventUpload: Type={Type}, ParamType={ParamType}",
+            Log.Debug("[RFID-Hopeland] Callback EventUpload: Type={Type}, ParamType={ParamType}",
                 callBackType, param?.GetType().FullName);
 
             if (callBackType == RFIDReaderAPI.Models.CallBackEnum.Tag && param is Tag_Model tagModel)

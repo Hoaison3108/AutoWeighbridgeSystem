@@ -67,7 +67,22 @@ namespace AutoWeighbridgeSystem.Common
             public static string SaveTicketConfirm(string licensePlate, decimal lockedWeight)
                 => $"Lưu phiếu cho xe {licensePlate} - {lockedWeight:N0} kg?";
             public static string AutoSaveSuccessOverlay(string licensePlate, decimal finalWeight, string serverMessage)
-                => $"🔒 ĐÃ CHỐT: {finalWeight:N0} KG\n{serverMessage}";
+            {
+                string singleLineMsg = (serverMessage ?? string.Empty)
+                    .Replace("\r\n", " • ")
+                    .Replace("\n", " • ")
+                    .Trim();
+
+                string platePart = string.IsNullOrWhiteSpace(licensePlate) ? "" : $"{licensePlate} • ";
+
+                if (singleLineMsg.Contains("Hàng:", StringComparison.OrdinalIgnoreCase))
+                    return $"✅ {platePart}Tổng: {finalWeight:N0} KG • {singleLineMsg}";
+
+                if (!string.IsNullOrWhiteSpace(licensePlate) && singleLineMsg.Contains(licensePlate, StringComparison.OrdinalIgnoreCase))
+                    return $"✅ Chốt: {finalWeight:N0} KG • {singleLineMsg}";
+
+                return $"✅ {platePart}Chốt: {finalWeight:N0} KG • {singleLineMsg}";
+            }
         }
     }
 }

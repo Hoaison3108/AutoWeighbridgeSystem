@@ -370,6 +370,66 @@ namespace AutoWeighbridgeSystem.Tests
             var (isSuccess, _) = await _sut.VoidTicketAsync("");
             Assert.False(isSuccess);
         }
+
+        // =========================================================================
+        // TEST: Ánh xạ khóa ngoại VehicleId (PLAN-339)
+        // =========================================================================
+
+        [Fact]
+        public async Task ProcessWeighing_OnePass_WithZeroVehicleId_ShouldResolveVehicleIdFromDb()
+        {
+            var result = await _sut.ProcessWeighingAsync(
+                licensePlate:  "51A-12345",
+                vehicleId:     0,
+                customerName:  "Công ty ABC",
+                productName:   "Xi Măng",
+                finalWeight:   15_000m,
+                isOnePassMode: true);
+
+            Assert.True(result.IsSuccess, result.Message);
+            Assert.NotNull(result.Ticket);
+            Assert.Equal(1, result.Ticket!.VehicleId);
+        }
+
+        [Fact]
+        public async Task ProcessWeighing_TwoPass_WithZeroVehicleId_ShouldResolveVehicleIdFromDb()
+        {
+            var result = await _sut.ProcessWeighingAsync(
+                licensePlate:  "51A-12345",
+                vehicleId:     0,
+                customerName:  "Công ty ABC",
+                productName:   "Xi Măng",
+                finalWeight:   15_000m,
+                isOnePassMode: false);
+
+            Assert.True(result.IsSuccess, result.Message);
+            Assert.NotNull(result.Ticket);
+            Assert.Equal(1, result.Ticket!.VehicleId);
+        }
+
+        // =========================================================================
+        // TEST: Khóa nguyên tử sinh TicketID song song (PLAN-340)
+        // =========================================================================
+
+        [Fact]
+        public async Task ProcessWeighing_ConcurrentCalls_ShouldGenerateUniqueSequentialTicketIds()
+        {
+            var tasks = Enumerable.Range(1, 5)
+                .Select(i => _sut.ProcessWeighingAsync(
+                    licensePlate:  "51A-12345",
+                    vehicleId:     1,
+                    customerName:  "Công ty ABC",
+                    productName:   "Xi Măng",
+                    finalWeight:   15_000m + i * 100,
+                    isOnePassMode: true))
+                .ToArray();
+
+            var results = await Task.WhenAll(tasks);
+
+            Assert.All(results, r => Assert.True(r.IsSuccess, r.Message));
+            var ids = results.Select(r => r.Ticket!.TicketID).ToList();
+            Assert.Equal(5, ids.Distinct().Count());
+        }
     }
 
     // =========================================================================

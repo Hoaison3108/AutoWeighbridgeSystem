@@ -194,10 +194,11 @@ namespace AutoWeighbridgeSystem.Services
                 driver.Open(entry.ComPort, entry.BaudRate, entry.ReaderAddress);
                 entry.Driver = driver;
 
-                // Áp dụng trạng thái thức/ngủ tương ứng với từng loại đầu đọc
+                // [PLAN-339] Đầu đọc trạm cân (ScaleIn/ScaleOut) luôn Always-Ready ngay sau khi mở cổng;
+                // chặn xe ngoài xa bằng Stateless Weight Gate ở Coordinator. Riêng Desk giữ vòng đời độc lập.
                 bool shouldResume = (entry.RoleName == Models.ReaderRoles.Desk)
                     ? _isDeskReaderRequestedActive
-                    : IsAutoReadersActive;
+                    : true;
 
                 if (shouldResume)
                     driver.ResumeReading();
@@ -244,10 +245,10 @@ namespace AutoWeighbridgeSystem.Services
         private bool _isDeskReaderRequestedActive = false;
 
         /// <summary>
-        /// Bật/Tắt chế độ quét của các đầu đọc ngoài trạm cân (ScaleIn, ScaleOut).
-        /// Tự động phát hiện và phục hồi nếu bất kỳ driver nào bị lệch trạng thái thực tế (<see cref="IRfidReaderDriver.IsReading"/>).
+        /// [PLAN-339] Đảm bảo mọi đầu đọc trạm cân (ScaleIn, ScaleOut) luôn ở trạng thái sẵn sàng (Always-Ready).
+        /// Tự động đánh thức lại nếu bất kỳ driver nào trước đó bị lỗi GetEPC (<see cref="IRfidReaderDriver.IsReading"/> == false).
         /// </summary>
-        public void SetAutoReadersActive(bool isActive, bool forceSync = false)
+        public void EnsureAutoReadersReady(bool forceSync = false)
         {
             List<RfidReaderEntry> autoReaders;
             lock (_readers)
@@ -255,40 +256,36 @@ namespace AutoWeighbridgeSystem.Services
                 autoReaders = _readers.Where(r => r.Driver != null && r.RoleName != Models.ReaderRoles.Desk).ToList();
             }
 
-            bool stateChanged = IsAutoReadersActive != isActive;
-            bool hasDesyncedDriver = autoReaders.Any(r => r.Driver!.IsReading != isActive);
-
-            if (!stateChanged && !forceSync && !hasDesyncedDriver)
+            foreach (var entry in autoReaders)
             {
-                return;
+                if (forceSync || !entry.Driver!.IsReading)
+                {
+                    Log.Information("[UHF-DEBUG] Đảm bảo đầu đọc Always-Ready (ResumeReading) tại {Port} ({Role})", entry.ComPort, entry.RoleName);
+                    entry.Driver!.ResumeReading();
+                }
             }
+        }
 
-            Log.Information("[UHF-DEBUG] SetAutoReadersActive({IsActive}, forceSync={ForceSync}). OldState={OldState}, Desynced={Desynced}",
-                isActive, forceSync, IsAutoReadersActive, hasDesyncedDriver);
-
+        /// <summary>
+        /// Cập nhật trạng thái cổng nhận thẻ tự động (dùng cho đèn chỉ thị UHF trên UI)
+        /// và đảm bảo phần cứng đầu đọc trạm cân luôn sẵn sàng (Always-Ready).
+        /// </summary>
+        public void SetAutoReadersActive(bool isActive, bool forceSync = false)
+        {
+            bool stateChanged = IsAutoReadersActive != isActive;
             IsAutoReadersActive = isActive;
 
             if (stateChanged || forceSync)
             {
-                Log.Information("[UHF-DEBUG] Kích hoạt sự kiện AutoReadersStateChanged({IsActive})", isActive);
+                Log.Debug("[UHF-DEBUG] Trạng thái cổng tiếp nhận thẻ tự động đổi thành: {IsActive}", isActive);
                 AutoReadersStateChanged?.Invoke(isActive);
             }
 
-            Log.Information("[UHF-DEBUG] Áp dụng trạng thái cho {Count} đầu đọc anten tự động.", autoReaders.Count);
-            foreach (var entry in autoReaders)
+            // [PLAN-339] Không khóa phần cứng ScaleIn/ScaleOut bằng PauseReading để triệt tiêu 100% deadlock;
+            // việc chặn thẻ khi bàn cân trống (< 200kg) được xử lý tức thời bằng Stateless Weight Gate ở Coordinator.
+            if (isActive || forceSync)
             {
-                if (!forceSync && entry.Driver!.IsReading == isActive) continue;
-
-                if (isActive)
-                {
-                    Log.Information("[UHF-DEBUG] Kích hoạt phát sóng quét thẻ (ResumeReading) trên COM Port: {Port} cho vai trò: {Role}", entry.ComPort, entry.RoleName);
-                    entry.Driver!.ResumeReading();
-                }
-                else
-                {
-                    Log.Information("[UHF-DEBUG] Tạm dừng phát sóng quét thẻ (PauseReading) trên COM Port: {Port} cho vai trò: {Role}", entry.ComPort, entry.RoleName);
-                    entry.Driver!.PauseReading();
-                }
+                EnsureAutoReadersReady(forceSync);
             }
         }
  
@@ -362,10 +359,10 @@ namespace AutoWeighbridgeSystem.Services
                         entry.Driver = driver;
                         entry.IsReconnecting = false;
 
-                        // Áp dụng trạng thái thức/ngủ tương ứng với từng loại đầu đọc
-                        bool shouldResume = (entry.RoleName == Models.ReaderRoles.Desk) 
-                            ? _isDeskReaderRequestedActive 
-                            : IsAutoReadersActive;
+                        // [PLAN-339] Đầu đọc trạm cân luôn Always-Ready ngay sau khi reconnect; riêng Desk theo trạng thái yêu cầu
+                        bool shouldResume = (entry.RoleName == Models.ReaderRoles.Desk)
+                            ? _isDeskReaderRequestedActive
+                            : true;
 
                         if (shouldResume)
                             driver.ResumeReading();

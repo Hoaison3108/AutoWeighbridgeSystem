@@ -51,6 +51,8 @@ namespace AutoWeighbridgeSystem
                 .WriteTo.File(
                     path: "Logs/TramCanLog_.txt",
                     rollingInterval: RollingInterval.Day,
+                    fileSizeLimitBytes: 20 * 1024 * 1024, // [PLAN-340] Giới hạn 20MB/file chống phình log nặng ổ đĩa 24/7
+                    rollOnFileSizeLimit: true,
                     retainedFileCountLimit: 30,
                     outputTemplate: "{Timestamp:yyyy-MM-dd HH:mm:ss.fff} [{Level:u3}] {Message:lj}{NewLine}{Exception}")
                 .CreateLogger();

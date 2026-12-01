@@ -150,10 +150,8 @@ namespace AutoWeighbridgeSystem.Services
             _scaleService.ReconnectAttempting     += OnScaleReconnectAttempting;
             _rfidService.ReaderDisconnected       += OnRfidReaderDisconnected;
             _rfidService.ReaderReconnected        += OnRfidReaderReconnected;
-            _rfidService.AutoReadersStateChanged  += isActive => Application.Current?.Dispatcher?.BeginInvoke(() => RfidScanningStateChanged?.Invoke(isActive));
-            _signalLightService.HardwareStatusChanged += status =>
-                Application.Current?.Dispatcher?.BeginInvoke(() =>
-                    HardwareStatusChanged?.Invoke("SignalLight", status));
+            _rfidService.AutoReadersStateChanged  += OnAutoReadersStateChanged;
+            _signalLightService.HardwareStatusChanged += OnSignalLightHardwareStatusChanged;
 
             if (!_scaleService.IsDisabled)
             {
@@ -225,6 +223,19 @@ namespace AutoWeighbridgeSystem.Services
         /// <summary>Xóa dữ liệu xe đang chờ trong workflow.</summary>
         public void ClearPendingData() => _dashboardWorkflow.ClearPendingData();
 
+        /// <summary>[PLAN-339] Cho biết hiện đang có xe nằm trong hàng chờ cân ổn định hay không.</summary>
+        public bool HasPendingVehicle => _dashboardWorkflow.HasPendingVehicle;
+
+        /// <summary>
+        /// [PLAN-339] Đẩy thông báo/cảnh báo 1 dòng lên thanh OSD Camera của Dashboard (thread-safe).
+        /// Dùng cho các dịch vụ ngầm (như BackgroundAutomationService) khi cần báo lỗi lưu tự động.
+        /// </summary>
+        public void NotifyCameraMessage(string message, bool autoHide = true)
+        {
+            Application.Current?.Dispatcher?.InvokeAsync(() =>
+                CameraMessageRequested?.Invoke(message, autoHide));
+        }
+
         /// <summary>
         /// [PLAN-337] Giải phóng toàn bộ khóa RFID (Zero-Crossing, Cooldown, Pending) và đồng bộ lại trạng thái sóng
         /// theo tải trọng hiện tại trên bàn cân (gọi khi người vận hành bấm nút LÀM MỚI).
@@ -286,34 +297,29 @@ namespace AutoWeighbridgeSystem.Services
                     HardwareStatusChanged?.Invoke("Scale", HardwareConnectionStatus.Online));
             }
  
-            // 3. ĐIỀU KHIỂN SÓNG RFID UHF (TIẾT KIỆM VÀ CHỐT CHẶN — CHỐNG DEADLOCK PLAN-337)
+            // 3. ĐỒNG BỘ CỔNG TRỌNG LƯỢNG & ĐÈN CHỈ THỊ UHF (STATELESS GATE — PLAN-339)
+            // Phần cứng ScaleIn/ScaleOut luôn ở chế độ Always-Ready; cổng nghiệp vụ chỉ mở khi tải >= MinWeightThreshold.
             bool isOccupiedNow = weight >= MinWeightThreshold;
-            
-            // Đánh thức RFID nếu:
-            // 1. Bàn cân chuyển từ Trống (False) sang Có tải (True).
-            // 2. Hoặc đang có tải nhưng cân tăng vọt (> 500kg) -> Dấu hiệu xe B đè thêm lên xe A (nối đuôi).
-            // 3. Hoặc bàn cân đang có tải nhưng trạng thái RFID bị lệch / bị tắt -> Tự động đồng bộ mở lại ngay.
-            bool significantIncrease = (weight - _lastWeight) > 500; 
 
             if (isOccupiedNow)
             {
-                if (!_isScaleOccupied || significantIncrease || !_rfidService.IsAutoReadersActive)
+                if (!_isScaleOccupied || !_rfidService.IsAutoReadersActive)
                 {
                     _isScaleOccupied = true;
-                    Log.Information("[COORDINATOR] Phát hiện xe lên cân (Tải: {Weight}kg) -> Đánh thức RFID.", weight);
+                    Log.Information("[COORDINATOR] Bàn cân có tải ({Weight}kg >= {Min}kg) -> Mở cổng tiếp nhận thẻ chuyến mới.", weight, MinWeightThreshold);
                     _rfidService.SetAutoReadersActive(true);
                 }
                 else
                 {
-                    // Kiểm tra & phục hồi tức thì nếu có driver bị lệch pha nội bộ (return ngay nếu đã đồng bộ)
-                    _rfidService.SetAutoReadersActive(true);
+                    // Đảm bảo driver luôn ở trạng thái Always-Ready (O(1), không tốn chi phí nếu đã sẵn sàng)
+                    _rfidService.EnsureAutoReadersReady();
                 }
             }
             else if (_isScaleOccupied || _rfidService.IsAutoReadersActive)
             {
-                // Tắt sóng khi bàn cân đã trống hoàn toàn để tránh đọc nhầm thẻ ở xa
+                // Bàn cân trống -> Tắt đèn báo sẵn sàng UHF (Stateless Gate tại OnRfidCardRead sẽ tự chặn thẻ ngoài xa)
                 _isScaleOccupied = false;
-                Log.Information("[COORDINATOR] Bàn cân trống (< {Min}kg) -> Tắt sóng RFID.", MinWeightThreshold);
+                Log.Information("[COORDINATOR] Bàn cân trống (< {Min}kg) -> Đóng cổng tiếp nhận thẻ.", MinWeightThreshold);
                 _rfidService.SetAutoReadersActive(false);
             }
 
@@ -357,29 +363,42 @@ namespace AutoWeighbridgeSystem.Services
 
         private void OnRfidCardRead(string readerRole, string cardId)
         {
-            // Ghi nhận reader này đã thực sự đọc được thẻ — mới set Online (không chỉ port open)
-            Application.Current?.Dispatcher.BeginInvoke(() =>
-                HardwareStatusChanged?.Invoke(readerRole, HardwareConnectionStatus.Online));
+            // Đầu đọc tại bàn (Desk) không tham gia vào luồng cân tự động và không kích đèn báo quẹt
+            if (readerRole == ReaderRoles.Desk)
+            {
+                Application.Current?.Dispatcher?.BeginInvoke(() =>
+                    HardwareStatusChanged?.Invoke(readerRole, HardwareConnectionStatus.Online));
+                return;
+            }
 
-            // Nhận được thẻ từ bất kỳ làn nào (kể cả Desk) -> Duy trì sóng theo cơ chế Tắt sóng mềm (Soft Pause)
-            Log.Information("[COORDINATOR] Đã nhận mã thẻ từ {Role} -> Sóng UHF tiếp tục duy trì cho đến khi lưu thành công hoặc timeout.", readerRole);
+            // [PLAN-339] CHỐT 1 — STATELESS WEIGHT GATE (chạy ngay trên luồng nền, không đánh thức UI, không spam log):
+            // Bàn cân trống (< MinWeightThreshold) -> Im lặng chặn tuyệt đối xe đậu ngoài xa lọt vào sóng UHF tầm xa.
+            if (_scaleService.CurrentWeight < MinWeightThreshold)
+            {
+                return;
+            }
 
-            Application.Current?.Dispatcher.InvokeAsync(async () =>
+            // [PLAN-339] CHỐT 2 — NEW CARD ID TRIGGER (Active Card Session Lock, Zero-Crossing Lock & Cooldown 3s):
+            // Khi xe đỗ dưới anten UHF tầm xa bắn thẻ liên tục, chỉ cho phép đi qua duy nhất 1 lần cho mỗi ID thẻ chuyến mới.
+            if (_dashboardWorkflow.ShouldIgnoreRfidRead(readerRole, cardId))
+            {
+                return;
+            }
+
+            Log.Information("[COORDINATOR] Nhận thẻ chuyến mới từ {Role}: {CardId} (Tải hiện tại: {Weight}kg)",
+                readerRole, cardId, _scaleService.CurrentWeight);
+
+            // Kích hoạt đèn tín hiệu ngay khi nhận thẻ chuyến mới hợp lệ từ trạm cân (ScaleIn/ScaleOut)
+            if (readerRole == ReaderRoles.ScaleIn || readerRole == ReaderRoles.ScaleOut)
+            {
+                _ = Task.Run(() => _signalLightService.TriggerLightAsync());
+            }
+
+            Application.Current?.Dispatcher?.InvokeAsync(async () =>
             {
                 try
                 {
-                    // [PLAN-326] Bộ lọc chống đọc trùng, Active Card Session Lock và Zero-Crossing Lock
-                    if (_dashboardWorkflow.ShouldIgnoreRfidRead(readerRole, cardId)) return;
-
-                    // Đầu đọc tại bàn (Desk) không tham gia vào luồng cân tự động và không kích đèn báo quẹt
-                    if (readerRole == ReaderRoles.Desk) return;
-
-                    // [PLAN-326] Kích hoạt đèn tín hiệu ngay khi nhận thẻ hợp lệ từ trạm cân (ScaleIn/ScaleOut)
-                    // Đặt sau ShouldIgnoreRfidRead để tránh spam relay đèn liên tục khi xe đỗ trên bàn cân
-                    if (readerRole == ReaderRoles.ScaleIn || readerRole == ReaderRoles.ScaleOut)
-                    {
-                        _ = Task.Run(() => _signalLightService.TriggerLightAsync());
-                    }
+                    HardwareStatusChanged?.Invoke(readerRole, HardwareConnectionStatus.Online);
 
                     // Thông báo cho ViewModel biết mã thẻ vừa đọc được
                     RfidCaptured?.Invoke(cardId, $"Mã thẻ RFID (Nhận từ {readerRole}):");
@@ -551,6 +570,20 @@ namespace AutoWeighbridgeSystem.Services
             });
         }
 
+        /// <summary>Phản ứng khi trạng thái cổng tiếp nhận thẻ tự động thay đổi (đồng bộ đèn UHF).</summary>
+        private void OnAutoReadersStateChanged(bool isActive)
+        {
+            Application.Current?.Dispatcher?.BeginInvoke(() =>
+                RfidScanningStateChanged?.Invoke(isActive));
+        }
+
+        /// <summary>Phản ứng khi trạng thái phần cứng đèn tín hiệu thay đổi.</summary>
+        private void OnSignalLightHardwareStatusChanged(HardwareConnectionStatus status)
+        {
+            Application.Current?.Dispatcher?.BeginInvoke(() =>
+                HardwareStatusChanged?.Invoke("SignalLight", status));
+        }
+
         // =========================================================================
         // CLEANUP
         // =========================================================================
@@ -563,6 +596,8 @@ namespace AutoWeighbridgeSystem.Services
             _rfidService.CardRead                -= OnRfidCardRead;
             _rfidService.ReaderDisconnected      -= OnRfidReaderDisconnected;
             _rfidService.ReaderReconnected       -= OnRfidReaderReconnected;
+            _rfidService.AutoReadersStateChanged -= OnAutoReadersStateChanged;
+            _signalLightService.HardwareStatusChanged -= OnSignalLightHardwareStatusChanged;
             _hardwareWatchdog.StopAll();
             Log.Information("[COORDINATOR] Coordinator đã dừng và giải phóng resources.");
         }

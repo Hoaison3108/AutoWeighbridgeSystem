@@ -30,6 +30,7 @@ namespace AutoWeighbridgeSystem.Services
 
         // Quản lý hàng chờ đăng ký/cập nhật bì tự động
         private readonly object _tareLock = new();
+        private readonly SemaphoreSlim _autoSaveLock = new(1, 1);
         private PendingTareVehicleData? _pendingTareVehicle;
         private CancellationTokenSource? _tareTimeoutCts;
         private bool _wasScaleOccupiedForTare = false;
@@ -91,37 +92,58 @@ namespace AutoWeighbridgeSystem.Services
         // =========================================================================
         private async Task OnAutoSaveRequested(decimal weight, PendingVehicleData pendingData)
         {
-            Log.Information("[AUTOMATION] Nhận yêu cầu Lưu phiếu tự động cho xe: {Plate}", pendingData.LicensePlate);
-
-            var request = new DashboardSaveRequest(
-                LicensePlate: pendingData.LicensePlate,
-                CustomerName: pendingData.CustomerName,
-                ProductName: pendingData.ProductName,
-                FinalWeight: weight,
-                IsOnePassMode: pendingData.IsOnePassMode
-            );
-
-            var result = await _saveService.ExecuteSaveAsync(request);
-
-            if (result.IsSuccess)
+            // [PLAN-339] Khóa tuần tự chống lưu song song khi 2 sự kiện RFID/Scale bắn sát nhau
+            await _autoSaveLock.WaitAsync();
+            try
             {
-                Log.Information("[AUTOMATION] Đã lưu phiếu tự động thành công: {Plate}", pendingData.LicensePlate);
+                Log.Information("[AUTOMATION] Nhận yêu cầu Lưu phiếu tự động cho xe: {Plate}", pendingData.LicensePlate);
 
-                // Đánh thức RFID và ghi nhận lưu thành công để phục vụ cân nối đuôi
-                _coordinator.MarkAsSaved(pendingData.RfidTagId, result.FinalWeight);
+                var request = new DashboardSaveRequest(
+                    LicensePlate: pendingData.LicensePlate ?? string.Empty,
+                    CustomerName: pendingData.CustomerName ?? "Khách lẻ",
+                    ProductName: pendingData.ProductName ?? "Hàng hóa",
+                    FinalWeight: weight,
+                    IsOnePassMode: pendingData.IsOnePassMode,
+                    VehicleId: pendingData.VehicleId
+                );
 
-                // CHỈ HIỆN TOAST NẾU NGƯỜI DÙNG ĐANG KHÔNG Ở TAB DASHBOARD
-                if (_viewTracker.CurrentView != ViewType.Dashboard)
+                var result = await _saveService.ExecuteSaveAsync(request);
+
+                if (result.IsSuccess)
                 {
-                    _notificationService.ShowInfo($"[AUTO] Đã lưu phiếu cân cho xe {pendingData.LicensePlate}: {result.FinalWeight:N0} kg");
-                }
+                    Log.Information("[AUTOMATION] Đã lưu phiếu tự động thành công: {Plate}", pendingData.LicensePlate);
 
-                // Thông báo cho UI làm mới danh sách (vẫn làm mới kể cả đang ở tab đó để nhảy số)
-                DataChanged?.Invoke(UiText.Messages.AutoSaveSuccessOverlay(pendingData.LicensePlate, result.FinalWeight, result.Message), result.Ticket);
+                    // Đánh thức RFID và ghi nhận lưu thành công để phục vụ cân nối đuôi
+                    _coordinator.MarkAsSaved(pendingData.RfidTagId, result.FinalWeight);
+
+                    // CHỈ HIỆN TOAST NẾU NGƯỜI DÙNG ĐANG KHÔNG Ở TAB DASHBOARD
+                    if (_viewTracker.CurrentView != ViewType.Dashboard)
+                    {
+                        _notificationService.ShowInfo($"[AUTO] Đã lưu phiếu cân cho xe {pendingData.LicensePlate}: {result.FinalWeight:N0} kg");
+                    }
+
+                    // Thông báo cho UI làm mới danh sách (vẫn làm mới kể cả đang ở tab đó để nhảy số)
+                    DataChanged?.Invoke(UiText.Messages.AutoSaveSuccessOverlay(pendingData.LicensePlate ?? string.Empty, result.FinalWeight, result.Message), result.Ticket);
+                }
+                else
+                {
+                    // [PLAN-339] Báo lỗi rõ ràng lên thanh OSD vàng 1 dòng để người vận hành biết nguyên nhân ngay lập tức
+                    string reason = result.HasException
+                        ? "Lỗi hệ thống khi lưu phiếu tự động."
+                        : (result.Message ?? "Không thể lưu phiếu.");
+
+                    Log.Warning("[AUTOMATION] Lưu phiếu tự động thất bại ({Plate}): {Message}", pendingData.LicensePlate, reason);
+                    _coordinator.NotifyCameraMessage($"⚠️ {pendingData.LicensePlate}: {reason}", autoHide: true);
+
+                    if (_viewTracker.CurrentView != ViewType.Dashboard)
+                    {
+                        _notificationService.ShowWarning($"[AUTO] {pendingData.LicensePlate}: {reason}");
+                    }
+                }
             }
-            else
+            finally
             {
-                Log.Warning("[AUTOMATION] Lưu phiếu tự động thất bại: {Message}", result.Message);
+                _autoSaveLock.Release();
             }
         }
 
@@ -331,6 +353,7 @@ namespace AutoWeighbridgeSystem.Services
                 _tareTimeoutCts?.Dispose();
             }
 
+            _autoSaveLock.Dispose();
             Log.Information("[AUTOMATION] Background Automation Service đã dừng.");
         }
     }
