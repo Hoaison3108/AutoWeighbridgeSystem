@@ -210,8 +210,15 @@ namespace AutoWeighbridgeSystem.Services
             }
             catch (Exception ex)
             {
-                Log.Error(ex, "[RFID] ❌ [{Role}] Không thể khởi tạo driver tại {Port}.",
+                Log.Error(ex, "[RFID] ❌ [{Role}] Không thể khởi tạo driver tại {Port}. Kích hoạt tự động kết nối lại...",
                     entry.RoleName, entry.ComPort);
+                SafeCloseDriver(entry);
+                ReaderDisconnected?.Invoke(entry.RoleName);
+                if (!entry.IsReconnecting)
+                {
+                    entry.IsReconnecting = true;
+                    StartReconnectLoop(entry);
+                }
             }
         }
 
@@ -238,36 +245,49 @@ namespace AutoWeighbridgeSystem.Services
 
         /// <summary>
         /// Bật/Tắt chế độ quét của các đầu đọc ngoài trạm cân (ScaleIn, ScaleOut).
+        /// Tự động phát hiện và phục hồi nếu bất kỳ driver nào bị lệch trạng thái thực tế (<see cref="IRfidReaderDriver.IsReading"/>).
         /// </summary>
-        public void SetAutoReadersActive(bool isActive)
+        public void SetAutoReadersActive(bool isActive, bool forceSync = false)
         {
-            Log.Information("[UHF-DEBUG] Gọi SetAutoReadersActive({IsActive}). Trạng thái cũ IsAutoReadersActive = {OldState}", isActive, IsAutoReadersActive);
-            if (IsAutoReadersActive == isActive)
-            {
-                Log.Information("[UHF-DEBUG] SetAutoReadersActive Trạng thái không đổi -> Bỏ qua.");
-                return;
-            }
-            IsAutoReadersActive = isActive;
- 
-            Log.Information("[UHF-DEBUG] Kích hoạt sự kiện AutoReadersStateChanged({IsActive})", isActive);
-            AutoReadersStateChanged?.Invoke(isActive);
- 
+            List<RfidReaderEntry> autoReaders;
             lock (_readers)
             {
-                var autoReaders = _readers.Where(r => r.Driver != null && r.RoleName != Models.ReaderRoles.Desk).ToList();
-                Log.Information("[UHF-DEBUG] Áp dụng trạng thái cho {Count} đầu đọc anten tự động.", autoReaders.Count);
-                foreach (var entry in autoReaders)
+                autoReaders = _readers.Where(r => r.Driver != null && r.RoleName != Models.ReaderRoles.Desk).ToList();
+            }
+
+            bool stateChanged = IsAutoReadersActive != isActive;
+            bool hasDesyncedDriver = autoReaders.Any(r => r.Driver!.IsReading != isActive);
+
+            if (!stateChanged && !forceSync && !hasDesyncedDriver)
+            {
+                return;
+            }
+
+            Log.Information("[UHF-DEBUG] SetAutoReadersActive({IsActive}, forceSync={ForceSync}). OldState={OldState}, Desynced={Desynced}",
+                isActive, forceSync, IsAutoReadersActive, hasDesyncedDriver);
+
+            IsAutoReadersActive = isActive;
+
+            if (stateChanged || forceSync)
+            {
+                Log.Information("[UHF-DEBUG] Kích hoạt sự kiện AutoReadersStateChanged({IsActive})", isActive);
+                AutoReadersStateChanged?.Invoke(isActive);
+            }
+
+            Log.Information("[UHF-DEBUG] Áp dụng trạng thái cho {Count} đầu đọc anten tự động.", autoReaders.Count);
+            foreach (var entry in autoReaders)
+            {
+                if (!forceSync && entry.Driver!.IsReading == isActive) continue;
+
+                if (isActive)
                 {
-                    if (isActive)
-                    {
-                        Log.Information("[UHF-DEBUG] Kích hoạt phát sóng quét thẻ (ResumeReading) trên COM Port: {Port} cho vai trò: {Role}", entry.ComPort, entry.RoleName);
-                        entry.Driver!.ResumeReading();
-                    }
-                    else
-                    {
-                        Log.Information("[UHF-DEBUG] Tạm dừng phát sóng quét thẻ (PauseReading) trên COM Port: {Port} cho vai trò: {Role}", entry.ComPort, entry.RoleName);
-                        entry.Driver!.PauseReading();
-                    }
+                    Log.Information("[UHF-DEBUG] Kích hoạt phát sóng quét thẻ (ResumeReading) trên COM Port: {Port} cho vai trò: {Role}", entry.ComPort, entry.RoleName);
+                    entry.Driver!.ResumeReading();
+                }
+                else
+                {
+                    Log.Information("[UHF-DEBUG] Tạm dừng phát sóng quét thẻ (PauseReading) trên COM Port: {Port} cho vai trò: {Role}", entry.ComPort, entry.RoleName);
+                    entry.Driver!.PauseReading();
                 }
             }
         }
@@ -331,13 +351,14 @@ namespace AutoWeighbridgeSystem.Services
 
                     if (token.IsCancellationRequested) break;
 
+                    IRfidReaderDriver? driver = null;
                     try
                     {
-                        var driver = _driverFactory.Create(_driverType);
+                        driver = _driverFactory.Create(_driverType);
                         driver.CardDetected += cardId => CardRead?.Invoke(entry.RoleName, cardId);
                         driver.Disconnected += () => HandleDriverDisconnect(entry);
 
-                        driver.Open(entry.ComPort, entry.BaudRate);
+                        driver.Open(entry.ComPort, entry.BaudRate, entry.ReaderAddress);
                         entry.Driver = driver;
                         entry.IsReconnecting = false;
 
@@ -351,13 +372,14 @@ namespace AutoWeighbridgeSystem.Services
                         else
                             driver.PauseReading();
 
-                        Log.Information("[RFID] ✅ [{Role}] Reconnect thành công tại {Port} (lần {N}).",
-                            entry.RoleName, entry.ComPort, attempt + 1);
+                        Log.Information("[RFID] ✅ [{Role}] Reconnect thành công tại {Port} (Addr:{Addr}, lần {N}).",
+                            entry.RoleName, entry.ComPort, entry.ReaderAddress, attempt + 1);
                         ReaderReconnected?.Invoke(entry.RoleName);
                         return;
                     }
                     catch (Exception ex)
                     {
+                        try { driver?.Dispose(); } catch { }
                         Log.Debug("[RFID] [{Role}] Lần {N} thất bại: {Msg}", entry.RoleName, attempt + 1, ex.Message);
                     }
 

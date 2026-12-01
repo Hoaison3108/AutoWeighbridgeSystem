@@ -361,6 +361,20 @@ Khi khởi động ứng dụng, `RfidBusinessService` nạp toàn bộ danh sá
    - **Sửa dứt điểm vòng lặp Watchdog liên tục:** Reset mốc thời gian `_lastScaleDataReceivedTime = DateTime.Now` khi phát hiện mất tín hiệu và chặn spam lệnh `ForceReconnect` khi đang trong tiến trình reconnect ngầm.
    - **Tách riêng khóa `_portLock` & Chống treo UI:** Giải phóng hoàn toàn `_weightLock`, chuyển `SafeClosePort()` và `ForceReconnect()` chạy ngầm bất đồng bộ. Khi driver cổng COM bị đơ hoặc cáp cân bị rút đột ngột, luồng giao diện chính và đồng hồ thời gian vẫn chạy mượt mà 60 FPS, không bao giờ bị treo theo.
    - **Phản hồi UI khi Cân Offline:** Lập tức chuyển đèn báo ổn định sang màu Đỏ (`IsScaleStable = false`) khi đầu cân mất kết nối, cảnh báo trực quan chính xác cho người vận hành.
+10. **Khôi phục & Tinh chỉnh Huy hiệu Hướng dẫn Vận hành Tinh tế (PLAN-336):**
+    - **Tách bạch kênh thông điệp Hướng dẫn vs Trạng thái phần cứng:** Kênh `CameraMessage` hoạt động độc lập tuyệt đối với `CameraStatus`. Khi không có xe hoặc ở trạng thái rảnh, hệ thống hoàn toàn yên tĩnh, không hiển thị dòng chữ vàng gây nhiễu thị giác hay báo "Camera Online".
+    - **Huy hiệu OSD Tinh tế (Subtle Badge):** Bố trí tại góc trên bên phải thanh OSD Camera với kích thước chữ nhỏ gọn `FontSize="10"`, nền xám sẫm `#1F242C`, viền hổ phách thanh mảnh `#854D0E` và chữ vàng hổ phách nhã nhặn `#FBBF24`.
+    - **Nội dung thông điệp chuẩn hóa & Trực quan:**
+      - Khi nhận xe: `🚛 ĐANG CÂN XE: 86H-12345 • VUI LÒNG ĐỢI CÂN ỔN ĐỊNH...`
+      - Khi xe xuống cân: `♻️ XE ĐÃ XUỐNG CÂN - HỦY LỆNH CHỜ`
+      - Khi có thẻ lạ: `⚠️ THẺ [MÃ_THẺ] CHƯA ĐĂNG KÝ!`
+      - Khi có xe chen ngang: `⚠️ ĐANG CÓ XE CHỜ TRÊN BÀN CÂN!`
+    - **Cơ chế Tự động Ẩn (Auto-Hide 4 giây):** Quản trị vòng đời thông báo bằng `CancellationTokenSource`, tự động thu gọn và biến mất hoàn toàn sau 4 giây hoặc ngay khi xe lưu phiếu thành công/xuống cân (`Visibility.Collapsed`), giữ giao diện luôn gọn gàng và tinh tế.
+11. **Sửa triệt để lỗi Tắt/Bật sóng, Watchdog RS485 & Đồng bộ kết nối RFID (PLAN-337):**
+    - **Chống xung đột RS485 của Heartbeat (`HopelandSdkDriver.cs`):** Tuyệt đối không gửi lệnh thăm dò `CheckConnect` khi đầu đọc đang chạy continuous `Inventory` hoặc đang mở cổng đọc thẻ xe; giãn chu kỳ rảnh lên 30 giây và yêu cầu 3 lần lỗi liên tiếp mới ngắt kết nối.
+    - **Chuẩn hóa Fallback RS485 → RS232 & Retry `GetEPC`:** Kiểm tra `CheckConnect` ngay sau `Create485Conn`; nếu không phản hồi thì đóng cổng RS485 và tự động fallback sang `CreateSerialConn`. Bổ sung cơ chế `Stop` làm sạch + retry `GetEPC` khi bật sóng thất bại kèm giới hạn tần suất (throttle 3 giây) tránh spam đường truyền.
+    - **Khắc phục Reconnect & mất `ReaderAddress` (`RfidMultiService.cs`):** Tự động kích hoạt `StartReconnectLoop` nếu khởi tạo ban đầu thất bại; truyền đầy đủ `entry.ReaderAddress` khi reconnect; bổ sung `IRfidReaderDriver.IsReading` để phát hiện và tự phục hồi tức thì mọi lệch pha trạng thái giữa Service và Driver.
+    - **Triệt tiêu Deadlock `_isScaleOccupied` & Cứu hộ 1 chạm (`DashboardEventCoordinator.cs`, `DashboardWorkflowService.cs`, `DashboardViewModel.cs`):** Không tắt sóng RFID khi hết 45 giây timeout nếu xe vẫn đang đỗ trên cân ($\ge 200\text{ kg}$); tự động đánh thức và đồng bộ sóng khi bàn cân có tải; bổ sung `ResetAllLocks()` & `ForceResetRfidCycle()` vào nút **LÀM MỚI** giúp giải phóng khóa Zero-Crossing/Cooldown và quẹt lại thẻ ngay lập tức.
 
 ### Phiên bản V2.3.8 (22/05/2026)
 - Tối ưu thuật toán cân nối đuôi (Platoon Weighing): Cho phép cân xe liên tục chỉ cần khác mã thẻ, loại bỏ điều kiện chờ dao động về 0.

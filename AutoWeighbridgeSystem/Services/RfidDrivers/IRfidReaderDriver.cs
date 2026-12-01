@@ -13,6 +13,9 @@ namespace AutoWeighbridgeSystem.Services.RfidDrivers
         /// <summary>Tên driver hiển thị trong log.</summary>
         string DriverName { get; }
 
+        /// <summary>Trạng thái thực tế đầu đọc có đang mở cổng/phát sóng nhận thẻ hay không.</summary>
+        bool IsReading { get; }
+
         /// <summary>
         /// Mở kết nối với thiết bị đầu đọc.
         /// </summary>

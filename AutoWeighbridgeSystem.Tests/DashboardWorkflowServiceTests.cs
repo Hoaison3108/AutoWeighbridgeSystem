@@ -373,6 +373,49 @@ namespace AutoWeighbridgeSystem.Tests
         }
 
         // =========================================================================
+        // TEST: ResetAllLocks (PLAN-337)
+        // =========================================================================
+
+        [Fact]
+        public async Task ResetAllLocks_ShouldReleaseZeroCrossingLockAndCooldown_AllowImmediateRescan()
+        {
+            // Xe vừa lưu phiếu xong và vẫn đang đỗ trên cân (bị khóa Zero-Crossing + Cooldown)
+            Assert.False(_sut.ShouldIgnoreRfidRead("ScaleIn", "1234567890"));
+            _sut.MarkAsSaved("1234567890", 15_000m);
+
+            // Trước khi ResetAllLocks: thẻ bị khóa im lặng
+            Assert.True(_sut.ShouldIgnoreRfidRead("ScaleIn", "1234567890"));
+
+            // Người vận hành bấm LÀM MỚI -> ResetAllLocks
+            _sut.ResetAllLocks();
+
+            // Sau khi ResetAllLocks: thẻ được giải phóng hoàn toàn và cho phép cân lại ngay trên bàn cân
+            Assert.False(_sut.ShouldIgnoreRfidRead("ScaleIn", "1234567890"));
+
+            var decision = await _sut.EvaluateRfidEventAsync(
+                cardId:              "1234567890",
+                selectedProductName: "Xi Măng",
+                isAutoMode:          true,
+                isScaleStable:       true,
+                currentWeight:       15_000m,
+                isOnePassMode:       false);
+
+            Assert.True(decision.ShouldSave);
+            Assert.Equal("51A-12345", decision.PendingVehicle!.LicensePlate);
+        }
+
+        [Fact]
+        public void ResetAllLocks_ShouldClearPendingVehicle()
+        {
+            SetPendingVehicle();
+            Assert.True(_sut.HasPendingVehicle);
+
+            _sut.ResetAllLocks();
+
+            Assert.False(_sut.HasPendingVehicle);
+        }
+
+        // =========================================================================
         // HELPER: Đặt xe vào hàng chờ thông qua EvaluateRfidEventAsync public API
         // =========================================================================
 

@@ -120,6 +120,27 @@ namespace AutoWeighbridgeSystem.Services
             }
         }
 
+        /// <summary>
+        /// [PLAN-337] Giải phóng toàn bộ khóa tạm thời (Pending, Zero-Crossing Lock, Cooldown)
+        /// khi người vận hành chủ động bấm LÀM MỚI để quẹt lại thẻ ngay trên bàn cân.
+        /// </summary>
+        public void ResetAllLocks()
+        {
+            lock (_stateLock)
+            {
+                _pendingLicensePlate = null;
+                _pendingCustomerName = null;
+                _pendingProductName  = null;
+                _pendingVehicleId    = 0;
+                _pendingRfidTagId    = null;
+                HasPendingVehicle    = false;
+                _lastSavedTagId      = null;
+                _lastSavedWeight     = 0;
+                _awaitingZeroCrossingCards.Clear();
+                _rfidCooldowns.Clear();
+            }
+        }
+
         /// <summary>Lấy snapshot dữ liệu xe đang chờ (dùng để truyền vào lệnh lưu phiếu).</summary>
         public PendingVehicleData GetPendingVehicleData()
         {
@@ -173,7 +194,7 @@ namespace AutoWeighbridgeSystem.Services
                     if (HasPendingVehicle && !isWeightLocked)
                     {
                         ClearPendingData();
-                        return ScaleWorkflowDecision.ClearPendingAndReset("XE ĐÃ XUỐNG CÂN - HỦY LỆNH CHỜ");
+                        return ScaleWorkflowDecision.ClearPendingAndReset("♻️ XE ĐÃ XUỐNG CÂN - HỦY LỆNH CHỜ");
                     }
  
                     return ScaleWorkflowDecision.None();
@@ -246,13 +267,13 @@ namespace AutoWeighbridgeSystem.Services
         /// <param name="isOnePassMode">Chế độ cân một lần hay hai lần.</param>
         public async Task<RfidWorkflowDecision> EvaluateRfidEventAsync(string cardId, string selectedProductName, bool isAutoMode, bool isScaleStable, decimal currentWeight, bool isOnePassMode)
         {
-            if (!isAutoMode) return RfidWorkflowDecision.Message("CHẾ ĐỘ TAY - BỎ QUA THẺ!");
+            if (!isAutoMode) return RfidWorkflowDecision.Message("⚠️ CHẾ ĐỘ TAY - BỎ QUA THẺ!");
 
             // DB check không cần lock
             var rfidResult = await _rfidBusiness.ProcessRawCardAsync(cardId);
 
             if (!rfidResult.IsSuccess || rfidResult.IsNewCard)
-                return RfidWorkflowDecision.Message($"THẺ {rfidResult.CleanCardId} CHƯA ĐĂNG KÝ!");
+                return RfidWorkflowDecision.Message($"⚠️ THẺ {rfidResult.CleanCardId} CHƯA ĐĂNG KÝ!");
 
             lock (_stateLock)
             {
@@ -277,7 +298,7 @@ namespace AutoWeighbridgeSystem.Services
                 // 3. Kiểm tra trạng thái đang chờ: Nếu đang có xe đã quẹt thẻ nhưng chưa cân xong -> Chặn xe khác quẹt đè
                 if (HasPendingVehicle)
                 {
-                    return RfidWorkflowDecision.Message("ĐANG CÓ XE CHỜ TRÊN BÀN CÂN!");
+                    return RfidWorkflowDecision.Message("⚠️ ĐANG CÓ XE CHỜ TRÊN BÀN CÂN!");
                 }
 
                 var vehicle = rfidResult.ExistingVehicle;
@@ -311,7 +332,7 @@ namespace AutoWeighbridgeSystem.Services
                     return RfidWorkflowDecision.SaveNow(currentWeight, pending);
                 }
 
-                return RfidWorkflowDecision.Pending($"NHẬN XE: {_pendingLicensePlate}. ĐỢI ỔN ĐỊNH...");
+                return RfidWorkflowDecision.Pending($"🚛 ĐANG CÂN XE: {_pendingLicensePlate} • VUI LÒNG ĐỢI CÂN ỔN ĐỊNH...");
             }
         }
     }

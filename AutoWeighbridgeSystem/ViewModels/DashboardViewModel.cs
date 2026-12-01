@@ -578,7 +578,13 @@ namespace AutoWeighbridgeSystem.ViewModels
 
         [RelayCommand] private async Task TriggerManualAlarmAsync() => await _alarmService.TriggerAlarmAsync();
 
-        [RelayCommand] private void RefreshForm() { ResetForm(); ShowCameraMessage("♻️ ĐÃ LÀM SẠCH BIỂU MẪU"); }
+        [RelayCommand]
+        private void RefreshForm()
+        {
+            ResetForm();
+            _coordinator.ForceResetRfidCycle();
+            ShowCameraMessage("♻️ ĐÃ LÀM SẠCH BIỂU MẪU & ĐỒNG BỘ RFID");
+        }
 
         [RelayCommand]
         private void CopyDataFromTicket()
@@ -609,19 +615,52 @@ namespace AutoWeighbridgeSystem.ViewModels
             });
         }
 
+        private CancellationTokenSource? _guidanceAutoHideCts;
+
         private void ResetForm()
         {
             LicensePlate = ""; CustomerName = ""; RfidInput = "";
             IsWeightLocked = false; LockedWeight = 0;
             CameraStatus = "Camera Online";
+            CameraMessage = string.Empty;
+            _guidanceAutoHideCts?.Cancel();
             _coordinator.ClearPendingData();
             _coordinator.CancelPendingTimeout();
         }
 
-        private void ShowCameraMessage(string msg, bool autoHide = true) => _notificationService.ShowCameraStatus(s => CameraStatus = s, msg, autoHide);
+        private void ShowCameraMessage(string msg, bool autoHide = true)
+        {
+            _guidanceAutoHideCts?.Cancel();
+            _guidanceAutoHideCts = null;
+
+            CameraMessage = msg;
+
+            if (autoHide && !string.IsNullOrWhiteSpace(msg))
+            {
+                _guidanceAutoHideCts = new CancellationTokenSource();
+                var token = _guidanceAutoHideCts.Token;
+                _ = Task.Run(async () =>
+                {
+                    try
+                    {
+                        await Task.Delay(4000, token);
+                        if (!token.IsCancellationRequested)
+                        {
+                            Application.Current?.Dispatcher?.InvokeAsync(() =>
+                            {
+                                CameraMessage = string.Empty;
+                            });
+                        }
+                    }
+                    catch (OperationCanceledException) { }
+                }, token);
+            }
+        }
 
         public void Dispose()
         {
+            _guidanceAutoHideCts?.Cancel();
+            _guidanceAutoHideCts?.Dispose();
             _scaleService.WeightChanged -= OnScaleWeightChangedUiUpdate;
             _coordinator.FormResetRequested -= OnFormResetRequested;
             _coordinator.CameraMessageRequested -= OnCameraMessageRequested;

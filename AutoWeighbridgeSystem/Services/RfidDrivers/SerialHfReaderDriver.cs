@@ -44,6 +44,9 @@ namespace AutoWeighbridgeSystem.Services.RfidDrivers
         public string DriverName => "SerialHF";
 
         /// <inheritdoc/>
+        public bool IsReading => _isReading;
+
+        /// <inheritdoc/>
         public event Action<string>? CardDetected;
 
         /// <inheritdoc/>

@@ -201,8 +201,18 @@ namespace AutoWeighbridgeSystem.Services
                 () =>
                 {
                     _dashboardWorkflow.ClearPendingData();
-                    Log.Information("[COORDINATOR] Hết thời gian chờ xe lên cân -> Tắt sóng RFID.");
-                    _rfidService.SetAutoReadersActive(false);
+                    if (_scaleService.CurrentWeight < MinWeightThreshold)
+                    {
+                        _isScaleOccupied = false;
+                        Log.Information("[COORDINATOR] Hết thời gian chờ và bàn cân trống -> Tắt sóng RFID.");
+                        _rfidService.SetAutoReadersActive(false);
+                    }
+                    else
+                    {
+                        // [PLAN-337] Xe vẫn đỗ trên bàn cân: giữ sóng RFID mở để tài xế quẹt lại được ngay (tránh Deadlock)
+                        Log.Information("[COORDINATOR] Hết thời gian chờ nhưng xe vẫn trên cân ({Weight}kg) -> Giữ sóng RFID mở.", _scaleService.CurrentWeight);
+                        _rfidService.SetAutoReadersActive(true);
+                    }
                 });
         }
 
@@ -214,6 +224,29 @@ namespace AutoWeighbridgeSystem.Services
 
         /// <summary>Xóa dữ liệu xe đang chờ trong workflow.</summary>
         public void ClearPendingData() => _dashboardWorkflow.ClearPendingData();
+
+        /// <summary>
+        /// [PLAN-337] Giải phóng toàn bộ khóa RFID (Zero-Crossing, Cooldown, Pending) và đồng bộ lại trạng thái sóng
+        /// theo tải trọng hiện tại trên bàn cân (gọi khi người vận hành bấm nút LÀM MỚI).
+        /// </summary>
+        public void ForceResetRfidCycle()
+        {
+            _dashboardWorkflow.ResetAllLocks();
+            CancelPendingTimeout();
+
+            bool isOccupiedNow = _scaleService.CurrentWeight >= MinWeightThreshold;
+            _isScaleOccupied = isOccupiedNow;
+
+            if (isOccupiedNow)
+            {
+                Log.Information("[COORDINATOR] Làm mới thủ công khi bàn cân có tải ({Weight}kg) -> Giải phóng khóa & đánh thức RFID.", _scaleService.CurrentWeight);
+                _rfidService.SetAutoReadersActive(true, forceSync: true);
+            }
+            else
+            {
+                _rfidService.SetAutoReadersActive(false);
+            }
+        }
 
         /// <summary>
         /// Đồng bộ trạng thái sau khi lưu phiếu thành công và đánh thức RFID ngay cho xe tiếp theo.
@@ -253,21 +286,30 @@ namespace AutoWeighbridgeSystem.Services
                     HardwareStatusChanged?.Invoke("Scale", HardwareConnectionStatus.Online));
             }
  
-            // 3. ĐIỀU KHIỂN SÓNG RFID UHF (TIẾT KIỆM VÀ CHỐT CHẶN)
+            // 3. ĐIỀU KHIỂN SÓNG RFID UHF (TIẾT KIỆM VÀ CHỐT CHẶN — CHỐNG DEADLOCK PLAN-337)
             bool isOccupiedNow = weight >= MinWeightThreshold;
             
             // Đánh thức RFID nếu:
             // 1. Bàn cân chuyển từ Trống (False) sang Có tải (True).
             // 2. Hoặc đang có tải nhưng cân tăng vọt (> 500kg) -> Dấu hiệu xe B đè thêm lên xe A (nối đuôi).
+            // 3. Hoặc bàn cân đang có tải nhưng trạng thái RFID bị lệch / bị tắt -> Tự động đồng bộ mở lại ngay.
             bool significantIncrease = (weight - _lastWeight) > 500; 
 
-            if (isOccupiedNow && (!_isScaleOccupied || significantIncrease))
+            if (isOccupiedNow)
             {
-                _isScaleOccupied = true;
-                Log.Information("[COORDINATOR] Phát hiện xe lên cân (Tải: {Weight}kg) -> Đánh thức RFID.", weight);
-                _rfidService.SetAutoReadersActive(true);
+                if (!_isScaleOccupied || significantIncrease || !_rfidService.IsAutoReadersActive)
+                {
+                    _isScaleOccupied = true;
+                    Log.Information("[COORDINATOR] Phát hiện xe lên cân (Tải: {Weight}kg) -> Đánh thức RFID.", weight);
+                    _rfidService.SetAutoReadersActive(true);
+                }
+                else
+                {
+                    // Kiểm tra & phục hồi tức thì nếu có driver bị lệch pha nội bộ (return ngay nếu đã đồng bộ)
+                    _rfidService.SetAutoReadersActive(true);
+                }
             }
-            else if (!isOccupiedNow && _isScaleOccupied)
+            else if (_isScaleOccupied || _rfidService.IsAutoReadersActive)
             {
                 // Tắt sóng khi bàn cân đã trống hoàn toàn để tránh đọc nhầm thẻ ở xa
                 _isScaleOccupied = false;
