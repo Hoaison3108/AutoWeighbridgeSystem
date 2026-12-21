@@ -194,16 +194,9 @@ namespace AutoWeighbridgeSystem.Services
                 driver.Open(entry.ComPort, entry.BaudRate, entry.ReaderAddress);
                 entry.Driver = driver;
 
-                // [PLAN-339] Đầu đọc trạm cân (ScaleIn/ScaleOut) luôn Always-Ready ngay sau khi mở cổng;
-                // chặn xe ngoài xa bằng Stateless Weight Gate ở Coordinator. Riêng Desk giữ vòng đời độc lập.
-                bool shouldResume = (entry.RoleName == Models.ReaderRoles.Desk)
-                    ? _isDeskReaderRequestedActive
-                    : true;
-
-                if (shouldResume)
-                    driver.ResumeReading();
-                else
-                    driver.PauseReading();
+                // [PLAN-341] Tất cả đầu đọc (ScaleIn, ScaleOut và Desk) đều Always-Ready ngay sau khi mở cổng;
+                // đầu đọc Desk luôn sẵn sàng quẹt đăng ký bất kể có xe trên bàn cân hay không.
+                driver.ResumeReading();
 
                 Log.Information("[RFID] ✅ [{Role}] Driver '{Type}' tại {Port} (Addr:{Addr}) đã sẵn sàng.",
                     entry.RoleName, _driverType, entry.ComPort, entry.ReaderAddress);
@@ -242,7 +235,7 @@ namespace AutoWeighbridgeSystem.Services
         /// nhận thẻ ngay cả khi cân không có xe.
         /// </para>
         /// </summary>
-        private bool _isDeskReaderRequestedActive = false;
+        private bool _isDeskReaderRequestedActive = true;
 
         /// <summary>
         /// [PLAN-339] Đảm bảo mọi đầu đọc trạm cân (ScaleIn, ScaleOut) luôn ở trạng thái sẵn sàng (Always-Ready).
@@ -291,6 +284,7 @@ namespace AutoWeighbridgeSystem.Services
  
         /// <summary>
         /// Bật/Tắt riêng đầu đọc Desk (bàn điều hành / vị trí tài xế quẹt thẻ).
+        /// [PLAN-341] Kiểm tra trạng thái thực tế của Driver trước khi gọi để tránh spam lệnh và log.
         /// </summary>
         public void SetDeskReaderActive(bool isActive)
         {
@@ -301,6 +295,7 @@ namespace AutoWeighbridgeSystem.Services
                     r.RoleName == Models.ReaderRoles.Desk && r.Driver != null);
  
                 if (desk == null) return;
+                if (desk.Driver!.IsReading == isActive) return;
  
                 if (isActive)
                     desk.Driver!.ResumeReading();
@@ -359,15 +354,8 @@ namespace AutoWeighbridgeSystem.Services
                         entry.Driver = driver;
                         entry.IsReconnecting = false;
 
-                        // [PLAN-339] Đầu đọc trạm cân luôn Always-Ready ngay sau khi reconnect; riêng Desk theo trạng thái yêu cầu
-                        bool shouldResume = (entry.RoleName == Models.ReaderRoles.Desk)
-                            ? _isDeskReaderRequestedActive
-                            : true;
-
-                        if (shouldResume)
-                            driver.ResumeReading();
-                        else
-                            driver.PauseReading();
+                        // [PLAN-341] Tất cả đầu đọc (kể cả Desk) luôn Always-Ready ngay sau khi reconnect
+                        driver.ResumeReading();
 
                         Log.Information("[RFID] ✅ [{Role}] Reconnect thành công tại {Port} (Addr:{Addr}, lần {N}).",
                             entry.RoleName, entry.ComPort, entry.ReaderAddress, attempt + 1);

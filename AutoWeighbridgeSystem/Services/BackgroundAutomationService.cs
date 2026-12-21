@@ -35,6 +35,11 @@ namespace AutoWeighbridgeSystem.Services
         private CancellationTokenSource? _tareTimeoutCts;
         private bool _wasScaleOccupiedForTare = false;
 
+        /// <summary>
+        /// [PLAN-341] Trạng thái Auto Mode thực tế của màn hình Đăng ký xe (đồng bộ hai chiều với UI).
+        /// </summary>
+        public bool IsRegistrationAutoMode { get; set; }
+
         /// <summary>Sự kiện báo cho các UI biết cần làm mới danh sách dữ liệu. Truyền kèm thông điệp hiển thị và đối tượng vé cân nếu có.</summary>
         public event Action<string, WeighingTicket?>? DataChanged;
 
@@ -70,19 +75,20 @@ namespace AutoWeighbridgeSystem.Services
             _registrationQueueTimeoutSeconds = int.TryParse(
                 configuration["ScaleSettings:RegistrationQueueTimeoutSeconds"], out int rqts) ? rqts : 30;
 
+            IsRegistrationAutoMode = bool.TryParse(
+                configuration["ScaleSettings:RegistrationDefaultAutoMode"], out bool ram) ? ram : true;
+
             // 1. Đăng ký lắng nghe Cân tự động
             _coordinator.AutoSaveRequested += OnAutoSaveRequested;
 
             // 2. Đăng ký lắng nghe Đăng ký xe tự động (tại bàn)
             _rfidService.CardRead += OnRfidCardReadAtDesk;
 
-            // 3. Điều khiển Desk reader thức/ngủ theo trọng lượng — cần thiết để hoạt động từ mọi view.
-            //   BackgroundAutomationService là nơi duy nhất nên quản lý việc này vì nó luôn chạy từ App startup,
-            //   không phụ thuộc vào việc VehicleRegistrationViewModel hay DashboardViewModel đã được tạo chưa.
+            // 3. Theo dõi trọng lượng cân cho hàng chờ cập nhật bì tự động (KHÔNG tắt/bật đầu đọc Desk — PLAN-341)
             _scaleService.WeightChanged += OnScaleWeightChangedForDeskControl;
 
-            // Đồng bộ hóa trạng thái Desk reader theo trọng lượng cân hiện tại ngay khi khởi động
-            OnScaleWeightChangedForDeskControl(_scaleService.CurrentWeight, _scaleService.IsScaleStable);
+            // Đảm bảo đầu đọc Desk luôn Always-Ready ngay từ lúc khởi động
+            _rfidService.SetDeskReaderActive(true);
 
             Log.Information("[AUTOMATION] Background Automation Service đã khởi động.");
         }
@@ -152,12 +158,18 @@ namespace AutoWeighbridgeSystem.Services
         // =========================================================================
         private void OnRfidCardReadAtDesk(string readerRole, string cardId)
         {
-            // Chỉ xử lý đầu đọc tại bàn (Desk) cho mục đích đăng ký
+            // Chỉ xử lý đầu đọc tại bàn (Desk) cho mục đích cập nhật bì tự động ngầm
             if (readerRole != ReaderRoles.Desk) return;
 
-            // Kiểm tra cấu hình có cho phép Đăng ký Auto hay không
-            bool isAutoMode = bool.TryParse(_configuration["ScaleSettings:RegistrationDefaultAutoMode"], out bool ram) ? ram : true;
-            if (!isAutoMode) return;
+            // [PLAN-341] Kiểm tra trạng thái Auto Mode thực tế đã đồng bộ với UI
+            if (!IsRegistrationAutoMode) return;
+
+            // [PLAN-341] Nếu người dùng đang mở tab Đăng ký xe -> nhường hoàn toàn cho VehicleRegistrationViewModel xử lý
+            // để đảm bảo chỉ chạy duy nhất 1 nơi (hết trùng 2 lần lưu DB & hú còi).
+            if (_viewTracker.CurrentView == ViewType.VehicleRegistration) return;
+
+            // [PLAN-341] Chỉ kích hoạt tự động cập nhật bì ngầm khi thực sự có xe trên bàn cân (>= MinWeightThreshold)
+            if (_scaleService.CurrentWeight < _minWeightThreshold) return;
 
             // Chạy trong Task để tránh block luồng nhận RFID
             _ = Task.Run(async () =>
@@ -214,17 +226,12 @@ namespace AutoWeighbridgeSystem.Services
         // =========================================================================
 
         /// <summary>
-        /// Quản lý trạng thái phát sóng của Desk reader dựa trên trọng lượng cân.
-        /// Hoạt động từ mọi view vì BackgroundAutomationService luôn chạy từ startup.
+        /// [PLAN-341] Theo dõi trọng lượng cân để chốt hàng chờ cập nhật bì tự động (nếu có).
+        /// Tuyệt đối KHÔNG tắt/bật đầu đọc Desk theo tải trọng — Desk luôn Always-Ready để quẹt đăng ký mọi lúc.
         /// </summary>
         private void OnScaleWeightChangedForDeskControl(decimal weight, bool isStable)
         {
-            bool isAutoMode = bool.TryParse(
-                _configuration["ScaleSettings:RegistrationDefaultAutoMode"], out bool ram) ? ram : true;
-            if (!isAutoMode) return;
-
-            bool vehicleOnScale = weight >= _minWeightThreshold;
-            _rfidService.SetDeskReaderActive(vehicleOnScale);
+            if (!IsRegistrationAutoMode) return;
 
             // Kiểm tra và xử lý hàng chờ cập nhật bì khi cân nặng hoặc trạng thái ổn định thay đổi
             CheckPendingTareUpdate(weight, isStable);

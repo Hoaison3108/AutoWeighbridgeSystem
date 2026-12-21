@@ -62,12 +62,12 @@ namespace AutoWeighbridgeSystem.ViewModels
 
             if (!decimal.TryParse(configuration["ScaleSettings:MinWeightThreshold"], out _minWeightThreshold)) _minWeightThreshold = 200;
             IsAutoMode = bool.TryParse(configuration["ScaleSettings:RegistrationDefaultAutoMode"], out bool ram) ? ram : true;
+            _automationService.IsRegistrationAutoMode = IsAutoMode;
 
             _rfidService.CardRead          += OnCardReadAtDesk;
             _rfidService.ReaderReconnected += OnReaderReconnected;
-            // Lưu ý: Điều khiển Desk reader thức/ngủ trong Auto Mode
-            // do BackgroundAutomationService đảm nhận (luôn chạy từ App startup).
-            // VehicleRegistrationViewModel chỉ cần xử lý override cho Manual Mode.
+            // [PLAN-341] Đầu đọc Desk luôn ở chế độ Always-Ready (nhận thẻ đăng ký bất kể có xe trên bàn cân hay không).
+            _rfidService.SetDeskReaderActive(true);
             
             RegisteredVehiclesView = System.Windows.Data.CollectionViewSource.GetDefaultView(RegisteredVehicles);
             RegisteredVehiclesView.Filter = v =>
@@ -83,21 +83,15 @@ namespace AutoWeighbridgeSystem.ViewModels
         }
 
         /// <summary>
-        /// Gọi mỗi khi một đầu đọc kết nối (lần đầu hoặc sau khi mất kết nối và kết nối lại).
-        /// Desk khởi động vào trạng thái đúng tương ứng với Mode hiện tại:
-        /// - Auto Mode: Ngủ (chờ khối lượng cân kích hoạt).
-        /// - Manual Mode: Thức ngay (để nhận thẻ bất cứ lúc nào).
+        /// [PLAN-341] Gọi mỗi khi đầu đọc Desk kết nối (lần đầu hoặc sau reconnect).
+        /// Desk luôn ở chế độ Always-Ready để quẹt đăng ký xe bất cứ lúc nào.
         /// </summary>
         private void OnReaderReconnected(string roleName)
         {
             if (roleName != ReaderRoles.Desk) return;
 
-            // Auto Mode: Desk ngủ, đợi xe lên cân. Manual Mode: Desk thức luôn.
-            bool shouldBeActive = !IsAutoMode;
-            Log.Information("[REGISTRATION] Desk reader vừa kết nối — Đặt trạng thái: {State} (Mode: {Mode})",
-                shouldBeActive ? "BẬT SÓNG" : "NGỦ CHờ CÂN",
-                IsAutoMode ? "Auto" : "Manual");
-            _rfidService.SetDeskReaderActive(shouldBeActive);
+            Log.Information("[REGISTRATION] Desk reader vừa kết nối — Đặt trạng thái Always-Ready (BẬT SÓNG).");
+            _rfidService.SetDeskReaderActive(true);
         }
 
         private void OnBackgroundDataChanged(string message, WeighingTicket? ticket) => _ = LoadDataAsync();
@@ -126,18 +120,19 @@ namespace AutoWeighbridgeSystem.ViewModels
 
         partial void OnIsAutoModeChanged(bool value)
         {
+            // [PLAN-341] Đồng bộ trạng thái Auto Mode thực tế từ UI xuống BackgroundAutomationService;
+            // luôn đảm bảo đầu đọc Desk ở trạng thái Always-Ready bất kể Auto hay Manual.
+            _automationService.IsRegistrationAutoMode = value;
+            _rfidService.SetDeskReaderActive(true);
+
             if (value)
             {
                 SyncTareWeightToAll = true;
-                // Auto Mode: BackgroundAutomationService tự điều khiển Desk theo cân nặng.
-                // Không cần làm gì ở đây.
-                Log.Information("[REGISTRATION] Auto Mode ON — Desk do BackgroundAutomationService điều khiển.");
+                Log.Information("[REGISTRATION] Auto Mode ON — Desk vẫn Always-Ready (tự cập nhật bì khi có xe >= {Min}kg).", _minWeightThreshold);
             }
             else
             {
-                // Manual Mode: override, force Desk luôn thức bất kể cân nặng.
-                _rfidService.SetDeskReaderActive(true);
-                Log.Information("[REGISTRATION] Manual Mode ON — Desk luôn THỨC.");
+                Log.Information("[REGISTRATION] Manual Mode ON — Desk Always-Ready.");
             }
         }
 
@@ -161,38 +156,48 @@ namespace AutoWeighbridgeSystem.ViewModels
                 }
                 else
                 {
-                    // Tải dữ liệu xe lên form
-                    SelectedRecord = RegisteredVehicles.FirstOrDefault(v => v.VehicleId == result.ExistingVehicle.VehicleId);
-
-                    // =========================================================
-                    // AUTO MODE: Lấy bì → Lưu DB → Kích chuông, không cần thao tác tay
-                    // =========================================================
-                    if (IsAutoMode)
+                    // Tải dữ liệu xe lên form để xem/sửa
+                    var matched = RegisteredVehicles.FirstOrDefault(v => v.VehicleId == result.ExistingVehicle.VehicleId);
+                    if (matched != null)
                     {
-                        // Bước 1: Lấy khối lượng thực tế từ bàn cân tại thời điểm quẹt thẻ
-                        decimal currentWeight = _scaleService.CurrentWeight;
-                        if (currentWeight < _minWeightThreshold)
+                        SelectedRecord = matched;
+                    }
+                    else
+                    {
+                        NewVehicle = new Vehicle
                         {
-                            _notificationService.ShowWarning($"Auto Mode: Bì không hợp lệ ({currentWeight:N0} kg). Xe chưa lên cân hoặc trọng lượng quá thấp.");
-                            return;
-                        }
+                            VehicleId = result.ExistingVehicle.VehicleId,
+                            LicensePlate = result.ExistingVehicle.LicensePlate,
+                            RfidCardId = result.ExistingVehicle.RfidCardId,
+                            TareWeight = result.ExistingVehicle.TareWeight,
+                            CustomerId = result.ExistingVehicle.CustomerId
+                        };
+                        SelectedCustomer = AllCustomers.FirstOrDefault(c => c.CustomerId == result.ExistingVehicle.CustomerId);
+                        IsEditMode = true;
+                        _isRfidAssignIntent = false;
+                    }
 
-                        // Ghi bì mới vào đối tượng xe đang được chọn trên form
+                    // =========================================================
+                    // [PLAN-341] AUTO MODE: Chỉ tự động cập nhật bì khi Auto Mode = ON VÀ bàn cân đang có xe (>= 200kg).
+                    // Nếu Auto Mode = OFF hoặc bàn cân trống -> chỉ tải thông tin xe lên form để xem/sửa bình thường.
+                    // =========================================================
+                    decimal currentWeight = _scaleService.CurrentWeight;
+                    if (IsAutoMode && currentWeight >= _minWeightThreshold)
+                    {
                         NewVehicle.TareWeight = currentWeight;
                         OnPropertyChanged(nameof(NewVehicle));
 
-                        // Bước 2: Lưu tự động vào DB (đồng bộ bì cho các xe cùng biển số nếu SyncTareWeightToAll = true)
                         await SaveAsync();
 
-                        // Bước 3: Kích chuông báo hiệu lưu thành công
                         _ = Task.Run(() => _alarmService.TriggerAlarmAsync());
                     }
                 }
             }
             else
             {
-                if (IsEditMode) { NewVehicle.RfidCardId = result.CleanCardId; _isRfidAssignIntent = true; }
-                else { ClearForm(); NewVehicle = new Vehicle { RfidCardId = result.CleanCardId }; _isRfidAssignIntent = true; }
+                // [PLAN-341] Thẻ chưa đăng ký: chỉ điền RfidCardId vào ô thẻ, GIỮ NGUYÊN Biển số & Khách hàng người dùng đã gõ/chọn sẵn
+                NewVehicle.RfidCardId = result.CleanCardId;
+                _isRfidAssignIntent = true;
                 OnPropertyChanged(nameof(NewVehicle));
             }
         }
@@ -293,7 +298,6 @@ namespace AutoWeighbridgeSystem.ViewModels
 
         public void Dispose()
         {
-            _rfidService.SetDeskReaderActive(false);
             _rfidService.ReaderReconnected -= OnReaderReconnected;
             _rfidService.CardRead          -= OnCardReadAtDesk;
             _automationService.DataChanged -= OnBackgroundDataChanged;

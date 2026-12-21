@@ -125,5 +125,32 @@
     "C:\\Users\\SONPH\\.nuget\\packages\\system.threading.tasks.extensions\\4.5.4\\system.threading.tasks.extensions.4.5.4.nupkg.sha512",
     "C:\\Users\\SONPH\\.nuget\\packages\\system.windows.extensions\\6.0.0\\system.windows.extensions.6.0.0.nupkg.sha512"
   ],
-  "logs": []
+  "logs": [
+    {
+      "code": "NU1903",
+      "level": "Warning",
+      "message": "Package 'System.Text.Json' 10.0.5 has a known high severity vulnerability, https://github.com/advisories/GHSA-jhxf-6qff-p2jg",
+      "projectPath": "D:\\CODE\\AutoWeighbridgeSystem\\AutoWeighbridgeSystem\\AutoWeighbridgeSystem.csproj",
+      "warningLevel": 1,
+      "filePath": "D:\\CODE\\AutoWeighbridgeSystem\\AutoWeighbridgeSystem\\AutoWeighbridgeSystem.csproj",
+      "libraryId": "System.Text.Json",
+      "targetGraphs": [
+        "net8.0-windows",
+        "net8.0-windows/win-x86"
+      ]
+    },
+    {
+      "code": "NU1903",
+      "level": "Warning",
+      "message": "Package 'System.Text.Json' 10.0.5 has a known high severity vulnerability, https://github.com/advisories/GHSA-mr7c-36pq-2g89",
+      "projectPath": "D:\\CODE\\AutoWeighbridgeSystem\\AutoWeighbridgeSystem\\AutoWeighbridgeSystem.csproj",
+      "warningLevel": 1,
+      "filePath": "D:\\CODE\\AutoWeighbridgeSystem\\AutoWeighbridgeSystem\\AutoWeighbridgeSystem.csproj",
+      "libraryId": "System.Text.Json",
+      "targetGraphs": [
+        "net8.0-windows",
+        "net8.0-windows/win-x86"
+      ]
+    }
+  ]
 }

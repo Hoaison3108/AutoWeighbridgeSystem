@@ -8893,5 +8893,29 @@
         "#import": []
       }
     }
-  }
+  },
+  "logs": [
+    {
+      "code": "NU1903",
+      "level": "Warning",
+      "warningLevel": 1,
+      "message": "Package 'System.Text.Json' 10.0.5 has a known high severity vulnerability, https://github.com/advisories/GHSA-jhxf-6qff-p2jg",
+      "libraryId": "System.Text.Json",
+      "targetGraphs": [
+        "net8.0-windows",
+        "net8.0-windows/win-x86"
+      ]
+    },
+    {
+      "code": "NU1903",
+      "level": "Warning",
+      "warningLevel": 1,
+      "message": "Package 'System.Text.Json' 10.0.5 has a known high severity vulnerability, https://github.com/advisories/GHSA-mr7c-36pq-2g89",
+      "libraryId": "System.Text.Json",
+      "targetGraphs": [
+        "net8.0-windows",
+        "net8.0-windows/win-x86"
+      ]
+    }
+  ]
 }
