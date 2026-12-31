@@ -133,6 +133,9 @@ namespace AutoWeighbridgeSystem.Services
                 }
                 else
                 {
+                    // [PLAN-342] Giải phóng khóa tạm thời để xe trên cân có thể quẹt lại nếu lưu thất bại
+                    _coordinator.CancelInFlightSaveLock(pendingData.RfidTagId);
+
                     // [PLAN-339] Báo lỗi rõ ràng lên thanh OSD vàng 1 dòng để người vận hành biết nguyên nhân ngay lập tức
                     string reason = result.HasException
                         ? "Lỗi hệ thống khi lưu phiếu tự động."

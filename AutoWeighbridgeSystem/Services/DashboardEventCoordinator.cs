@@ -276,6 +276,14 @@ namespace AutoWeighbridgeSystem.Services
             }
         }
 
+        /// <summary>
+        /// [PLAN-342] Gỡ khóa Zero-Crossing tạm thời khi quá trình lưu phiếu thất bại.
+        /// </summary>
+        public void CancelInFlightSaveLock(string? tagId)
+        {
+            _dashboardWorkflow.CancelInFlightSaveLock(tagId);
+        }
+
         /// <summary>Ngưỡng trọng lượng tối thiểu để xử lý (đọc từ DashboardWorkflowService).</summary>
         public decimal MinWeightThreshold => _dashboardWorkflow.MinWeightThreshold;
 

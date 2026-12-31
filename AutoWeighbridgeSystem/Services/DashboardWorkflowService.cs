@@ -95,8 +95,11 @@ namespace AutoWeighbridgeSystem.Services
                 }
             }
 
-            // 3. COOLDOWN LỌC TRÙNG THEO ĐẦU ĐỌC
-            string key = $"{readerRole}_{cleanCardId}";
+            // 3. COOLDOWN LỌC TRÙNG: Gộp chung nhóm đầu đọc bàn cân (ScaleIn & ScaleOut) để chống quẹt đúp 2 chiều
+            string cooldownGroup = (readerRole == ReaderRoles.ScaleIn || readerRole == ReaderRoles.ScaleOut)
+                ? "Weighbridge"
+                : readerRole;
+            string key = $"{cooldownGroup}_{cleanCardId}";
             if (_rfidCooldowns.TryGetValue(key, out DateTime lastRead))
             {
                 if ((DateTime.Now - lastRead).TotalSeconds < _rfidCooldownSeconds) return true;
@@ -212,6 +215,13 @@ namespace AutoWeighbridgeSystem.Services
  
                     // Lưu lại tải trọng xe này để làm mốc reset cho xe sau nếu cân bị kẹt
                     _lastSavedWeight = weight;
+                    _lastSavedTagId = pending.RfidTagId;
+
+                    // [PLAN-342] Khóa Zero-Crossing sớm ngay khi phát lệnh lưu để chống đọc đúp từ đầu đọc đối diện
+                    if (!string.IsNullOrWhiteSpace(pending.RfidTagId))
+                    {
+                        _awaitingZeroCrossingCards[pending.RfidTagId.Trim()] = DateTime.Now;
+                    }
  
                     // Xóa dữ liệu sau khi đã lấy snapshot
                     _pendingLicensePlate = null;
@@ -247,6 +257,25 @@ namespace AutoWeighbridgeSystem.Services
                 }
 
                 ClearPendingData();
+            }
+        }
+
+        /// <summary>
+        /// [PLAN-342] Gỡ khóa Zero-Crossing tạm thời khi lưu phiếu tự động thất bại,
+        /// cho phép xe trên cân quẹt lại thẻ ngay mà không cần xuống cân.
+        /// </summary>
+        public void CancelInFlightSaveLock(string? tagId)
+        {
+            if (string.IsNullOrWhiteSpace(tagId)) return;
+            string cleanTagId = tagId.Trim();
+
+            lock (_stateLock)
+            {
+                _awaitingZeroCrossingCards.TryRemove(cleanTagId, out _);
+                if (string.Equals(_lastSavedTagId, cleanTagId, StringComparison.OrdinalIgnoreCase))
+                {
+                    _lastSavedTagId = null;
+                }
             }
         }
 
@@ -319,6 +348,11 @@ namespace AutoWeighbridgeSystem.Services
                         _pendingVehicleId,
                         _pendingIsOnePassMode,
                         _pendingRfidTagId);
+
+                    // [PLAN-342] Khóa Zero-Crossing sớm ngay khi phát lệnh lưu để chặn đầu đọc đối diện lưu đúp trong lúc chờ SQL
+                    _lastSavedTagId = tagId;
+                    _lastSavedWeight = currentWeight;
+                    _awaitingZeroCrossingCards[tagId] = DateTime.Now;
 
                     // Reset ngay lập tức vì lệnh lưu phiếu sẽ được thực thi
                     _pendingLicensePlate = null;

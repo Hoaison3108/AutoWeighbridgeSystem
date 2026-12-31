@@ -336,10 +336,18 @@ namespace AutoWeighbridgeSystem.Tests
         }
 
         [Fact]
-        public void ShouldIgnoreRfidRead_DifferentReaders_ShouldNotIgnoreEachOther()
+        public void ShouldIgnoreRfidRead_ScaleInAndScaleOut_ShouldShareCooldown()
         {
-            _sut.ShouldIgnoreRfidRead("ScaleIn", "1234567890");
-            bool result = _sut.ShouldIgnoreRfidRead("ScaleOut", "1234567890"); // Đầu đọc khác
+            Assert.False(_sut.ShouldIgnoreRfidRead("ScaleIn", "1234567890"));
+            bool result = _sut.ShouldIgnoreRfidRead("ScaleOut", "1234567890"); // Đầu đọc đối diện trên cùng bàn cân
+            Assert.True(result);
+        }
+
+        [Fact]
+        public void ShouldIgnoreRfidRead_DeskAndScaleIn_ShouldNotIgnoreEachOther()
+        {
+            Assert.False(_sut.ShouldIgnoreRfidRead("ScaleIn", "1234567890"));
+            bool result = _sut.ShouldIgnoreRfidRead("Desk", "1234567890"); // Đầu đọc bàn điều hành tách riêng
             Assert.False(result);
         }
 
@@ -370,6 +378,52 @@ namespace AutoWeighbridgeSystem.Tests
             Assert.Null(data.CustomerName);
             Assert.Null(data.ProductName);
             Assert.Equal(0, data.VehicleId);
+        }
+
+        [Fact]
+        public async Task EvaluateRfidEventAsync_SaveNow_ShouldLockZeroCrossingImmediately_BeforeMarkAsSaved()
+        {
+            var firstDecision = await _sut.EvaluateRfidEventAsync(
+                cardId:              "1234567890",
+                selectedProductName: "Xi Măng",
+                isAutoMode:          true,
+                isScaleStable:       true,
+                currentWeight:       15_000m,
+                isOnePassMode:       true);
+
+            Assert.True(firstDecision.ShouldSave);
+            Assert.True(_sut.IsCardAwaitingZeroCrossing("1234567890"));
+            Assert.True(_sut.ShouldIgnoreRfidRead("ScaleOut", "1234567890"));
+
+            // Giả lập đầu đọc đối diện vẫn lọt qua lúc chưa kịp gọi MarkAsSaved -> phải bị chặn
+            var secondDecision = await _sut.EvaluateRfidEventAsync(
+                cardId:              "1234567890",
+                selectedProductName: "Xi Măng",
+                isAutoMode:          true,
+                isScaleStable:       true,
+                currentWeight:       15_000m,
+                isOnePassMode:       true);
+
+            Assert.False(secondDecision.ShouldSave);
+        }
+
+        [Fact]
+        public async Task CancelInFlightSaveLock_WhenSaveFails_ShouldReleaseZeroCrossingLock()
+        {
+            var firstDecision = await _sut.EvaluateRfidEventAsync(
+                cardId:              "1234567890",
+                selectedProductName: "Xi Măng",
+                isAutoMode:          true,
+                isScaleStable:       true,
+                currentWeight:       15_000m,
+                isOnePassMode:       true);
+
+            Assert.True(firstDecision.ShouldSave);
+            Assert.True(_sut.IsCardAwaitingZeroCrossing("1234567890"));
+
+            _sut.CancelInFlightSaveLock("1234567890");
+
+            Assert.False(_sut.IsCardAwaitingZeroCrossing("1234567890"));
         }
 
         // =========================================================================
