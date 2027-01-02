@@ -5,6 +5,13 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Giám Sát Trạm Cân Tự Động (Read-Only)</title>
   <style>
+    @font-face {
+      font-family: 'DSEG7Classic';
+      src: url('/fonts/dseg7.ttf') format('truetype');
+      font-weight: bold;
+      font-style: normal;
+      font-display: swap;
+    }
     :root {
       --bg: #f1f5f9; --card: #ffffff; --border: #e2e8f0;
       --text: #0f172a; --muted: #475569;
@@ -20,9 +27,10 @@
     .btn { background: #2563eb; color: #fff; border: none; border-radius: 8px; padding: 10px 16px; font-weight: 600; cursor: pointer; font-size: 14px; }
     .btn:hover { opacity: .92; }
     .btn-ghost { background: #e2e8f0; color: #0f172a; }
-    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap: 12px; }
     .weight-box { text-align: center; padding: 20px; border-radius: 12px; background: #f8fafc; border: 2px solid var(--border); }
-    .weight-val { font-size: 52px; font-weight: 800; font-variant-numeric: tabular-nums; letter-spacing: 1px; }
+    .weight-val { font-family: 'DSEG7Classic', monospace; font-size: clamp(32px, 9vw, 52px); font-weight: 700; font-variant-numeric: tabular-nums; letter-spacing: 2px; }
+    .weight-unit { font-size: 20px; font-weight: 700; color: var(--muted); margin-left: 6px; }
     .stable { color: var(--green); }
     .unstable { color: var(--red); }
     .badge { display: inline-block; padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 700; }
@@ -35,13 +43,20 @@
     .incident { border-left: 4px solid var(--red); background: rgba(220,38,38,.06); padding: 12px; border-radius: 8px; margin-bottom: 10px; }
     .incident.warn { border-left-color: var(--amber); background: rgba(217,119,6,.08); }
     .cam-img { width: 100%; max-height: 380px; object-fit: contain; border-radius: 8px; background: #f8fafc; border: 1px solid var(--border); margin-top: 10px; display: none; }
+    .table-scroll { max-height: 410px; overflow-y: auto; overflow-x: auto; border: 1px solid var(--border); border-radius: 8px; }
     table { width: 100%; border-collapse: collapse; font-size: 13px; }
     th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); }
-    th { color: var(--muted); font-weight: 600; background: #f8fafc; }
+    th { color: var(--muted); font-weight: 600; background: #f8fafc; position: sticky; top: 0; z-index: 1; }
     #loginBox { max-width: 380px; margin: 70px auto; }
     input { width: 100%; padding: 12px; border-radius: 8px; border: 1px solid var(--border); background: #ffffff; color: var(--text); font-size: 16px; margin: 10px 0 14px; }
     .err { color: var(--red); font-size: 13px; margin-top: 8px; }
     .hidden { display: none; }
+    @media (max-width: 600px) {
+      body { padding: 10px; }
+      .card { padding: 12px; margin-bottom: 12px; }
+      .title { font-size: 16px; }
+      th, td { padding: 7px 8px; font-size: 12px; }
+    }
   </style>
 </head>
 <body>
@@ -71,11 +86,11 @@
       <div id="activeList"></div>
     </div>
 
-    <div class="grid" style="grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));">
+    <div class="grid" style="grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));">
       <div class="card">
         <div class="sub" style="margin-bottom:8px">TRỌNG LƯỢNG BÀN CÂN HIỆN TẠI</div>
         <div class="weight-box">
-          <div id="weightVal" class="weight-val unstable">0</div>
+          <div><span id="weightVal" class="weight-val unstable">0</span><span class="weight-unit">kg</span></div>
           <div style="margin-top:8px">
             <span id="stableBadge" class="badge bg-red">ĐANG DAO ĐỘNG</span>
             <span id="pendingBadge" class="badge bg-amber hidden">ĐANG CHỜ CÂN</span>
@@ -108,7 +123,7 @@
         </div>
         <button class="btn btn-ghost" onclick="fetchTodayTickets()">🔄 Làm mới phiếu</button>
       </div>
-      <div style="overflow-x:auto">
+      <div class="table-scroll">
         <table>
           <thead>
             <tr>
@@ -122,7 +137,7 @@
 
     <div class="card">
       <div class="title" style="font-size:15px;margin-bottom:10px">📜 LỊCH SỬ SỰ CỐ GẦN ĐÂY</div>
-      <div style="overflow-x:auto">
+      <div class="table-scroll">
         <table>
           <thead><tr><th>Thời gian</th><th>Mã lỗi</th><th>Nội dung</th><th>Trạng thái</th></tr></thead>
           <tbody id="historyBody"></tbody>
@@ -212,7 +227,7 @@
       document.getElementById('lastUpdate').textContent = 'Cập nhật: ' + fmtTime(data.generatedAtUtc);
 
       const wEl = document.getElementById('weightVal');
-      wEl.textContent = Number(data.currentWeight || 0).toLocaleString('vi-VN') + ' kg';
+      wEl.textContent = Number(data.currentWeight || 0).toLocaleString('vi-VN');
       wEl.className = 'weight-val ' + (data.isScaleStable ? 'stable' : 'unstable');
 
       const sEl = document.getElementById('stableBadge');
@@ -243,7 +258,7 @@
           ${d.lastError ? `<div class="err" style="font-size:12px">${d.lastError}</div>` : ''}
         </div>`).join('');
 
-      document.getElementById('historyBody').innerHTML = (data.incidentHistory || []).slice(0, 20).map(i =>
+      document.getElementById('historyBody').innerHTML = (data.incidentHistory || []).map(i =>
         `<tr>
           <td>${fmtTime(i.occurredAtUtc)}</td>
           <td>${i.faultCode}</td>

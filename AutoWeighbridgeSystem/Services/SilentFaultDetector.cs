@@ -146,11 +146,15 @@ namespace AutoWeighbridgeSystem.Services
 
                 if ((now - dev.LastStatusChangedUtc).TotalSeconds >= DeviceOfflineAlertSeconds)
                 {
+                    string reason = dev.Status == HardwareConnectionStatus.Connecting
+                        ? $"{dev.DisplayName} mở cổng nhưng chưa nhận được dữ liệu > {DeviceOfflineAlertSeconds}s."
+                        : $"{dev.DisplayName} mất kết nối liên tục > {DeviceOfflineAlertSeconds}s.";
+
                     var (incident, isNew) = _telemetry.ReportIncident(
                         key,
                         "FAULT_DEVICE_OFFLINE",
                         $"{dev.DisplayName} mất kết nối",
-                        $"{dev.DisplayName} mất kết nối liên tục > {DeviceOfflineAlertSeconds}s.",
+                        reason,
                         MonitorIncidentSeverity.Critical,
                         deviceKey: dev.DeviceKey);
 

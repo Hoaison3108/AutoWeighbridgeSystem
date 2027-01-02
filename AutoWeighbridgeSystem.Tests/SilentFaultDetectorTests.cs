@@ -220,6 +220,31 @@ namespace AutoWeighbridgeSystem.Tests
             Assert.True(await telegram.SendIncidentAlertAsync(incident));
         }
 
+        [Fact]
+        public async Task EvaluateOnceAsync_ScaleStuckInConnectingOver15s_ShouldAlertOnceAndRecoverOnOnline()
+        {
+            var cfg = CreateTestConfig();
+            var telemetry = new MonitorTelemetryService(cfg, _tempHistoryPath, () => _fakeUtcNow);
+            var telegram = CreateTelegram(cfg);
+            var detector = new SilentFaultDetector(telemetry, telegram, cfg, _ => Task.FromResult<byte[]?>(null), () => _fakeUtcNow);
+
+            telemetry.UpdateDeviceStatus(ReaderRoles.ScaleIn, HardwareConnectionStatus.Online, markActivity: true);
+            telemetry.UpdateDeviceStatus("Scale", HardwareConnectionStatus.Connecting);
+
+            _fakeUtcNow = _fakeUtcNow.AddSeconds(20);
+            await detector.EvaluateOnceAsync();
+            var active = telemetry.GetActiveIncidents();
+            Assert.Single(active);
+            Assert.Equal("FAULT_DEVICE_OFFLINE", active[0].FaultCode);
+            Assert.Single(_sentTelegramUrls);
+
+            // Chuyển sang Online -> xóa lỗi và gửi tin phục hồi
+            telemetry.UpdateDeviceStatus("Scale", HardwareConnectionStatus.Online, markActivity: true);
+            await detector.EvaluateOnceAsync();
+            Assert.Empty(telemetry.GetActiveIncidents());
+            Assert.Equal(2, _sentTelegramUrls.Count);
+        }
+
         public void Dispose()
         {
             try { if (File.Exists(_tempHistoryPath)) File.Delete(_tempHistoryPath); } catch { }

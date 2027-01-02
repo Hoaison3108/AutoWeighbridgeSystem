@@ -48,6 +48,9 @@ namespace AutoWeighbridgeSystem.Services
 
         /// <summary>Cờ: đã nhận được dữ liệu từ đầu cân lần đầu (port open ≠ thiết bị kết nối thật).</summary>
         private volatile bool _scaleDataReceived = false;
+        private HardwareConnectionStatus? _lastBroadcastedScaleStatus;
+        private DateTime _lastSilentForceReconnectUtc = DateTime.MinValue;
+        private readonly object _scaleStatusLock = new();
 
         /// <summary>Cờ: đang có tải trọng hợp lệ đè lên cân (> MinWeightThreshold).</summary>
         private volatile bool _isScaleOccupied = false;
@@ -305,8 +308,7 @@ namespace AutoWeighbridgeSystem.Services
             if (!_scaleDataReceived)
             {
                 _scaleDataReceived = true;
-                Application.Current?.Dispatcher?.BeginInvoke(() =>
-                    HardwareStatusChanged?.Invoke("Scale", HardwareConnectionStatus.Online));
+                EmitScaleStatus(HardwareConnectionStatus.Online);
             }
  
             // 3. ĐỒNG BỘ CỔNG TRỌNG LƯỢNG & ĐÈN CHỈ THỊ UHF (STATELESS GATE — PLAN-339)
@@ -441,32 +443,48 @@ namespace AutoWeighbridgeSystem.Services
             });
         }
 
+        private void EmitScaleStatus(HardwareConnectionStatus newStatus, bool forceUiNotify = false)
+        {
+            bool changed;
+            lock (_scaleStatusLock)
+            {
+                changed = _lastBroadcastedScaleStatus != newStatus;
+                _lastBroadcastedScaleStatus = newStatus;
+            }
+
+            if (!changed && !forceUiNotify) return;
+
+            _monitorTelemetry?.UpdateDeviceStatus("Scale", newStatus, markActivity: newStatus == HardwareConnectionStatus.Online);
+            Application.Current?.Dispatcher?.BeginInvoke(() =>
+                HardwareStatusChanged?.Invoke("Scale", newStatus));
+        }
+
         private void StartHardwareWatchdog()
         {
             _hardwareWatchdog.StartHardwareWatchdog(
                 _hardwareWatchdogSeconds,
                 () =>
                 {
-                    // Mất tín hiệu dữ liệu (Im lặng): 
-                    // Nếu port vẫn mở thì chỉ chuyển sang màu Vàng (Standby), không báo Đỏ
+                    // Mất tín hiệu dữ liệu (Im lặng):
+                    // Nếu port vẫn mở thì chuyển sang màu Vàng (Connecting), không spam ForceReconnect liên tục khi chưa có gói tin
+                    bool wasReceiving = _scaleDataReceived;
                     _scaleDataReceived = false;
-                    
-                    // CHỦ ĐỘNG RECONNECT: Nếu cổng vẫn báo Open nhưng 5s không có dữ liệu (và không phải đang trong tiến trình reconnect),
-                    // khả năng cao là chip USB-Serial đã bị "treo" do nhiễu điện.
+
                     if (_scaleService.IsConnected && !_scaleService.IsReconnecting)
                     {
-                        Log.Warning("[COORDINATOR] Phát hiện im lặng tín hiệu tại {Port}. Yêu cầu tái kết nối chủ động...", _scaleService.PortName);
-                        _scaleService.ForceReconnect();
+                        var nowUtc = DateTime.UtcNow;
+                        if (wasReceiving || (nowUtc - _lastSilentForceReconnectUtc).TotalSeconds >= 60)
+                        {
+                            _lastSilentForceReconnectUtc = nowUtc;
+                            Log.Warning("[COORDINATOR] Phát hiện im lặng tín hiệu tại {Port} (wasReceiving={WasReceiving}). Yêu cầu tái kết nối chủ động...", _scaleService.PortName, wasReceiving);
+                            _scaleService.ForceReconnect();
+                        }
                     }
 
-                    Application.Current?.Dispatcher.BeginInvoke(() =>
-                    {
-                        var status = _scaleService.IsConnected 
-                            ? HardwareConnectionStatus.Connecting 
-                            : HardwareConnectionStatus.Offline;
-                            
-                        HardwareStatusChanged?.Invoke("Scale", status);
-                    });
+                    var status = _scaleService.IsConnected
+                        ? HardwareConnectionStatus.Connecting
+                        : HardwareConnectionStatus.Offline;
+                    EmitScaleStatus(status);
                 });
         }
 
@@ -502,8 +520,7 @@ namespace AutoWeighbridgeSystem.Services
             else
                 scaleStatus = _scaleService.IsConnected ? HardwareConnectionStatus.Connecting : HardwareConnectionStatus.Offline;
 
-            HardwareStatusChanged?.Invoke("Scale", scaleStatus);
-            _monitorTelemetry?.UpdateDeviceStatus("Scale", scaleStatus);
+            EmitScaleStatus(scaleStatus, forceUiNotify: true);
 
             // RFID: 'Online' (xanh) cho các reader có port đang mở sẵn sàng quét
             var connectedRoles = _rfidService.ConnectedReaderRoles;
@@ -537,10 +554,9 @@ namespace AutoWeighbridgeSystem.Services
         {
             _scaleDataReceived = false; // reset để lần kết nối lại phải nhận data mới được set Online
             _dashboardWorkflow.ClearPendingData();
-            _monitorTelemetry?.UpdateDeviceStatus("Scale", HardwareConnectionStatus.Offline);
+            EmitScaleStatus(HardwareConnectionStatus.Offline);
             Application.Current?.Dispatcher?.InvokeAsync(() =>
             {
-                HardwareStatusChanged?.Invoke("Scale", HardwareConnectionStatus.Offline);
                 FormResetRequested?.Invoke(string.Empty);
             });
         }
@@ -551,10 +567,7 @@ namespace AutoWeighbridgeSystem.Services
             // Kết nối lại thành công — reset cờ, đợi dữ liệu thực tế mới set Online
             // (OnScaleWeightChanged sẽ set Online khi frame đầu tiên đến)
             _scaleDataReceived = false;
-            Application.Current?.Dispatcher?.InvokeAsync(() =>
-            {
-                HardwareStatusChanged?.Invoke("Scale", HardwareConnectionStatus.Connecting);
-            });
+            EmitScaleStatus(HardwareConnectionStatus.Connecting);
         }
 
         /// <summary>Hiển thị thông tin lần thử kết nối lại đang diễn ra.</summary>
@@ -562,10 +575,7 @@ namespace AutoWeighbridgeSystem.Services
         {
             // Reset cờ khi đang thử lại
             _scaleDataReceived = false;
-            Application.Current?.Dispatcher?.InvokeAsync(() =>
-            {
-                HardwareStatusChanged?.Invoke("Scale", HardwareConnectionStatus.Reconnecting);
-            });
+            EmitScaleStatus(HardwareConnectionStatus.Reconnecting);
         }
 
         /// <summary>Phản ứng khi một đầu đọc RFID mất kết nối.</summary>

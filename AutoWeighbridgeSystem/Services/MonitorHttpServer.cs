@@ -169,6 +169,12 @@ namespace AutoWeighbridgeSystem.Services
                 return;
             }
 
+            if (ctx.Request.HttpMethod == "GET" && path.Equals("/fonts/dseg7.ttf", StringComparison.OrdinalIgnoreCase))
+            {
+                await ServeFontAsync(ctx.Response).ConfigureAwait(false);
+                return;
+            }
+
             if (ctx.Request.HttpMethod == "POST" && path.Equals("/api/auth", StringComparison.OrdinalIgnoreCase))
             {
                 await HandleAuthAsync(ctx).ConfigureAwait(false);
@@ -238,6 +244,25 @@ namespace AutoWeighbridgeSystem.Services
             response.StatusCode = 200;
             response.ContentType = "text/html; charset=utf-8";
             response.Headers["Cache-Control"] = "no-store";
+            response.ContentLength64 = bytes.Length;
+            await response.OutputStream.WriteAsync(bytes, 0, bytes.Length).ConfigureAwait(false);
+            response.Close();
+        }
+
+        private static async Task ServeFontAsync(HttpListenerResponse response)
+        {
+            string fontPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Resources", "Fonts", "DSEG7Classic-Bold.ttf");
+            if (!File.Exists(fontPath))
+            {
+                response.StatusCode = 404;
+                response.Close();
+                return;
+            }
+
+            byte[] bytes = await File.ReadAllBytesAsync(fontPath).ConfigureAwait(false);
+            response.StatusCode = 200;
+            response.ContentType = "font/ttf";
+            response.Headers["Cache-Control"] = "public, max-age=86400";
             response.ContentLength64 = bytes.Length;
             await response.OutputStream.WriteAsync(bytes, 0, bytes.Length).ConfigureAwait(false);
             response.Close();
