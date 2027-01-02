@@ -33,6 +33,8 @@ namespace AutoWeighbridgeSystem.ViewModels
         private readonly RfidMultiService _rfidService;
         private readonly CameraService _cameraService;
         private readonly IScaleProtocolFactory _protocolFactory;
+        private readonly TelegramAlertService? _telegramAlertService;
+        private readonly CloudflareTunnelService? _tunnelService;
 
         // --- 0. PHÂN QUYỀN ---
         /// <summary>Trả về true nếu người dùng hiện tại có quyền Admin.</summary>
@@ -145,6 +147,22 @@ namespace AutoWeighbridgeSystem.ViewModels
         // Danh sách cổng COM lấy từ Windows
         [ObservableProperty] private ObservableCollection<string> _availableComPorts = new();
 
+        // Monitor & Telegram Settings (PLAN-352)
+        [ObservableProperty] private bool _monitorEnabled = true;
+        [ObservableProperty] private int _monitorPort = 8888;
+        [ObservableProperty] private string _monitorAccessPin = "123456";
+        [ObservableProperty] private string _monitorPublicUrl = "https://quanly.designbysonk.io.vn";
+        [ObservableProperty] private int _stuckOnScaleAlertSeconds = 30;
+        [ObservableProperty] private int _stuckAfterSaveAlertSeconds = 120;
+        [ObservableProperty] private string _telegramBotToken = string.Empty;
+        [ObservableProperty] private string _telegramChatId = string.Empty;
+        [ObservableProperty] private int _telegramAlertCooldownSeconds = 90;
+        [ObservableProperty] private bool _isTestingTelegram;
+        [ObservableProperty] private string _cloudflareTunnelToken = string.Empty;
+        [ObservableProperty] private bool _autoStartCloudflareTunnel;
+        [ObservableProperty] private string _tunnelStatusText = "Đã dừng";
+        [ObservableProperty] private bool _isTunnelRunning;
+
         public SettingsViewModel(
             IDbContextFactory<AppDbContext> dbContextFactory,
             IConfiguration configuration,
@@ -153,7 +171,9 @@ namespace AutoWeighbridgeSystem.ViewModels
             ScaleService scaleService,
             RfidMultiService rfidService,
             CameraService cameraService,
-            IScaleProtocolFactory protocolFactory)
+            IScaleProtocolFactory protocolFactory,
+            TelegramAlertService? telegramAlertService = null,
+            CloudflareTunnelService? tunnelService = null)
         {
             _dbContextFactory    = dbContextFactory;
             _configuration       = configuration;
@@ -163,6 +183,13 @@ namespace AutoWeighbridgeSystem.ViewModels
             _rfidService         = rfidService;
             _cameraService       = cameraService;
             _protocolFactory     = protocolFactory;
+            _telegramAlertService = telegramAlertService;
+            _tunnelService       = tunnelService;
+            if (_tunnelService != null)
+            {
+                _tunnelService.StatusChanged += () =>
+                    Application.Current?.Dispatcher?.BeginInvoke(RefreshTunnelStatus);
+            }
             
             // Lấy danh sách cổng COM ban đầu
             try 
@@ -263,6 +290,21 @@ namespace AutoWeighbridgeSystem.ViewModels
                 GoogleSheetsId = _configuration["GoogleSheets:SpreadsheetId"];
                 GoogleSheetsName = _configuration["GoogleSheets:SheetName"] ?? "HomNay";
                 EnableAutoSync = bool.TryParse(_configuration["GoogleSheets:EnableAutoSync"], out bool autoSync) ? autoSync : true;
+
+                // Monitor & Telegram (PLAN-352)
+                var mon = MonitorSettings.FromConfiguration(_configuration);
+                MonitorEnabled               = mon.Enabled;
+                MonitorPort                  = mon.Port;
+                MonitorAccessPin             = mon.AccessPin;
+                MonitorPublicUrl             = mon.PublicMonitorUrl;
+                StuckOnScaleAlertSeconds     = mon.StuckOnScaleAlertSeconds;
+                StuckAfterSaveAlertSeconds   = mon.StuckAfterSaveAlertSeconds;
+                TelegramBotToken             = mon.TelegramBotToken;
+                TelegramChatId               = mon.TelegramChatId;
+                TelegramAlertCooldownSeconds = mon.TelegramAlertCooldownSeconds;
+                CloudflareTunnelToken        = mon.CloudflareTunnelToken;
+                AutoStartCloudflareTunnel    = mon.AutoStartCloudflareTunnel;
+                RefreshTunnelStatus();
             }
             catch (Exception ex)
             {
@@ -398,6 +440,23 @@ namespace AutoWeighbridgeSystem.ViewModels
                 googleSheets["SpreadsheetId"] = GoogleSheetsId;
                 googleSheets["SheetName"] = GoogleSheetsName;
                 googleSheets["EnableAutoSync"] = EnableAutoSync;
+
+                // ==========================================
+                // 7. Monitor & Telegram (PLAN-352)
+                // ==========================================
+                if (root["MonitorSettings"] == null) root["MonitorSettings"] = new JsonObject();
+                var monNode = (JsonObject)root["MonitorSettings"]!;
+                monNode["Enabled"] = MonitorEnabled;
+                monNode["Port"] = MonitorPort;
+                monNode["AccessPin"] = MonitorAccessPin ?? "123456";
+                monNode["PublicMonitorUrl"] = MonitorPublicUrl ?? string.Empty;
+                monNode["StuckOnScaleAlertSeconds"] = StuckOnScaleAlertSeconds;
+                monNode["StuckAfterSaveAlertSeconds"] = StuckAfterSaveAlertSeconds;
+                monNode["TelegramBotToken"] = TelegramBotToken?.Trim() ?? string.Empty;
+                monNode["TelegramChatId"] = TelegramChatId?.Trim() ?? string.Empty;
+                monNode["TelegramAlertCooldownSeconds"] = TelegramAlertCooldownSeconds;
+                monNode["CloudflareTunnelToken"] = CloudflareTunnelToken?.Trim() ?? string.Empty;
+                monNode["AutoStartCloudflareTunnel"] = AutoStartCloudflareTunnel;
 
                 // ==========================================
                 // LƯU FILE (Atomic write: temp → rename)
@@ -708,6 +767,85 @@ namespace AutoWeighbridgeSystem.ViewModels
             {
                 _notificationService.ShowError("Lỗi kết nối: " + ex.Message, "LỖI");
             }
+        }
+
+        [RelayCommand]
+        private async Task TestTelegramAsync()
+        {
+            if (IsTestingTelegram) return;
+
+            if (string.IsNullOrWhiteSpace(TelegramBotToken) || string.IsNullOrWhiteSpace(TelegramChatId))
+            {
+                _notificationService.ShowWarning("Vui lòng nhập đầy đủ Telegram Bot Token và Chat ID trước khi gửi thử.", "THIẾU THÔNG TIN");
+                return;
+            }
+
+            IsTestingTelegram = true;
+            try
+            {
+                var service = _telegramAlertService ?? new TelegramAlertService(_configuration);
+                byte[]? snapshot = await _cameraService.CaptureSnapshotJpegAsync();
+                bool ok = await service.SendTestAlertAsync(TelegramBotToken, TelegramChatId, snapshot);
+
+                if (ok)
+                {
+                    string picNote = snapshot is { Length: > 0 } ? " (kèm ảnh Camera)" : " (chưa có ảnh Camera)";
+                    _notificationService.ShowInfo($"Đã gửi tin nhắn kiểm tra Telegram thành công{picNote}!", "THÀNH CÔNG");
+                }
+                else
+                {
+                    _notificationService.ShowWarning("Gửi Telegram thất bại. Vui lòng kiểm tra lại Token, Chat ID hoặc kết nối Internet.", "THẤT BẠI");
+                }
+            }
+            catch (Exception ex)
+            {
+                _notificationService.ShowError("Lỗi khi gửi test Telegram: " + ex.Message, "LỖI");
+            }
+            finally
+            {
+                IsTestingTelegram = false;
+            }
+        }
+
+        private void RefreshTunnelStatus()
+        {
+            if (_tunnelService == null)
+            {
+                TunnelStatusText = "Chưa khởi tạo";
+                IsTunnelRunning = false;
+                return;
+            }
+
+            TunnelStatusText = _tunnelService.GetStatusText();
+            IsTunnelRunning = _tunnelService.IsManagedRunning || _tunnelService.IsWindowsServiceRunning();
+        }
+
+        [RelayCommand]
+        private void ToggleCloudflareTunnel()
+        {
+            if (_tunnelService == null) return;
+
+            var res = _tunnelService.IsManagedRunning
+                ? _tunnelService.StopTunnel()
+                : _tunnelService.StartTunnel(CloudflareTunnelToken);
+
+            RefreshTunnelStatus();
+            if (res.Success)
+                _notificationService.ShowInfo(res.Message, "CLOUDFLARE TUNNEL");
+            else
+                _notificationService.ShowWarning(res.Message, "CLOUDFLARE TUNNEL");
+        }
+
+        [RelayCommand]
+        private async Task InstallCloudflareServiceAsync()
+        {
+            if (_tunnelService == null) return;
+            var res = await _tunnelService.InstallWindowsServiceAsync(CloudflareTunnelToken);
+            RefreshTunnelStatus();
+            if (res.Success)
+                _notificationService.ShowInfo(res.Message, "CLOUDFLARE SERVICE");
+            else
+                _notificationService.ShowWarning(res.Message, "CLOUDFLARE SERVICE");
         }
     }
 }

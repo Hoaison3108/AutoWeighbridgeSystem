@@ -1,0 +1,311 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Giám Sát Trạm Cân Tự Động (Read-Only)</title>
+  <style>
+    :root {
+      --bg: #0f172a; --card: #1e293b; --border: #334155;
+      --text: #f8fafc; --muted: #94a3b8;
+      --green: #10b981; --red: #ef4444; --amber: #f59e0b; --blue: #38bdf8;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; background: var(--bg); color: var(--text); padding: 16px; }
+    .container { max-width: 1120px; margin: 0 auto; }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 16px; margin-bottom: 16px; }
+    .header { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
+    .title { font-size: 18px; font-weight: 700; color: var(--blue); }
+    .sub { font-size: 13px; color: var(--muted); }
+    .btn { background: #2563eb; color: #fff; border: none; border-radius: 8px; padding: 10px 16px; font-weight: 600; cursor: pointer; font-size: 14px; }
+    .btn:hover { opacity: .92; }
+    .btn-ghost { background: #334155; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
+    .weight-box { text-align: center; padding: 20px; border-radius: 12px; background: #020617; border: 2px solid var(--border); }
+    .weight-val { font-size: 52px; font-weight: 800; font-variant-numeric: tabular-nums; letter-spacing: 1px; }
+    .stable { color: var(--green); }
+    .unstable { color: var(--red); }
+    .badge { display: inline-block; padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 700; }
+    .bg-green { background: rgba(16,185,129,.18); color: var(--green); }
+    .bg-red { background: rgba(239,68,68,.18); color: var(--red); }
+    .bg-amber { background: rgba(245,158,11,.18); color: var(--amber); }
+    .bg-gray { background: rgba(148,163,184,.18); color: var(--muted); }
+    .dev-item { background: #0f172a; border: 1px solid var(--border); border-radius: 10px; padding: 12px; }
+    .dev-top { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; font-weight: 600; font-size: 14px; }
+    .incident { border-left: 4px solid var(--red); background: rgba(239,68,68,.1); padding: 12px; border-radius: 8px; margin-bottom: 10px; }
+    .incident.warn { border-left-color: var(--amber); background: rgba(245,158,11,.1); }
+    .cam-img { width: 100%; max-height: 380px; object-fit: contain; border-radius: 8px; background: #020617; margin-top: 10px; display: none; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); }
+    th { color: var(--muted); font-weight: 600; }
+    #loginBox { max-width: 380px; margin: 70px auto; }
+    input { width: 100%; padding: 12px; border-radius: 8px; border: 1px solid var(--border); background: #0f172a; color: #fff; font-size: 16px; margin: 10px 0 14px; }
+    .err { color: var(--red); font-size: 13px; margin-top: 8px; }
+    .hidden { display: none; }
+  </style>
+</head>
+<body>
+<div class="container">
+  <div id="loginBox" class="card">
+    <div class="title" style="margin-bottom:6px">📡 GIÁM SÁT TRẠM CÂN</div>
+    <div class="sub">Chế độ Read-Only • Tối đa 2 người xem đồng thời</div>
+    <input id="pinInput" type="password" placeholder="Nhập mã PIN truy cập..." autocomplete="off" />
+    <button class="btn" style="width:100%" onclick="login()">ĐĂNG NHẬP XEM GIÁM SÁT</button>
+    <div id="loginErr" class="err"></div>
+  </div>
+
+  <div id="dashBox" class="hidden">
+    <div class="card header">
+      <div>
+        <div id="stationTitle" class="title">TRẠM CÂN TỰ ĐỘNG</div>
+        <div id="lastUpdate" class="sub">Đang đồng bộ...</div>
+      </div>
+      <div style="display:flex;gap:8px;align-items:center">
+        <span id="connBadge" class="badge bg-green">ONLINE</span>
+        <button class="btn btn-ghost" onclick="logout()">Thoát</button>
+      </div>
+    </div>
+
+    <div id="activeSection" class="card hidden">
+      <div class="title" style="color:var(--red);margin-bottom:10px">🚨 SỰ CỐ ĐANG TỒN ĐỌNG</div>
+      <div id="activeList"></div>
+    </div>
+
+    <div class="grid" style="grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));">
+      <div class="card">
+        <div class="sub" style="margin-bottom:8px">TRỌNG LƯỢNG BÀN CÂN HIỆN TẠI</div>
+        <div class="weight-box">
+          <div id="weightVal" class="weight-val unstable">0</div>
+          <div style="margin-top:8px">
+            <span id="stableBadge" class="badge bg-red">ĐANG DAO ĐỘNG</span>
+            <span id="pendingBadge" class="badge bg-amber hidden">ĐANG CHỜ CÂN</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div style="display:flex;justify-content:space-between;align-items:center">
+          <div>
+            <div class="sub">HÌNH ẢNH CAMERA HIỆN TRƯỜNG</div>
+            <div id="camNote" class="sub" style="font-size:12px">Bấm để chụp 1 ảnh kiểm tra (không stream)</div>
+          </div>
+          <button class="btn" onclick="loadSnapshot()">📸 Chụp ảnh</button>
+        </div>
+        <img id="camImg" class="cam-img" alt="Camera Snapshot" />
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="title" style="font-size:15px;margin-bottom:12px">🔌 SỨC KHỎE THIẾT BỊ (9 THÀNH PHẦN)</div>
+      <div id="devicesGrid" class="grid"></div>
+    </div>
+
+    <div class="card">
+      <div class="header" style="margin-bottom:12px">
+        <div>
+          <div class="title" style="font-size:15px">🧾 PHIẾU CÂN TRONG NGÀY</div>
+          <div class="sub" id="ticketsSummary">Đang tải...</div>
+        </div>
+        <button class="btn btn-ghost" onclick="fetchTodayTickets()">🔄 Làm mới phiếu</button>
+      </div>
+      <div style="overflow-x:auto">
+        <table>
+          <thead>
+            <tr>
+              <th>Mã phiếu</th><th>Giờ vào / ra</th><th>Biển số</th><th>Khách hàng</th><th>Loại hàng</th><th>Tổng / Bì / Hàng (kg)</th><th>Trạng thái</th>
+            </tr>
+          </thead>
+          <tbody id="ticketsBody"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="title" style="font-size:15px;margin-bottom:10px">📜 LỊCH SỬ SỰ CỐ GẦN ĐÂY</div>
+      <div style="overflow-x:auto">
+        <table>
+          <thead><tr><th>Thời gian</th><th>Mã lỗi</th><th>Nội dung</th><th>Trạng thái</th></tr></thead>
+          <tbody id="historyBody"></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+  const TOKEN_KEY = 'aw_monitor_token';
+  const SESSION_KEY = 'aw_monitor_session';
+  if (!sessionStorage.getItem(SESSION_KEY)) {
+    sessionStorage.setItem(SESSION_KEY, Math.random().toString(36).slice(2) + Date.now().toString(36));
+  }
+  let pollTimer = null;
+  let ticketTimer = null;
+
+  function headers() {
+    return {
+      'X-Monitor-Token': sessionStorage.getItem(TOKEN_KEY) || '',
+      'X-Viewer-Session': sessionStorage.getItem(SESSION_KEY) || ''
+    };
+  }
+
+  async function login() {
+    const pin = document.getElementById('pinInput').value;
+    const errEl = document.getElementById('loginErr');
+    errEl.textContent = '';
+    try {
+      const res = await fetch('/api/auth', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pin })
+      });
+      const data = await res.json();
+      if (!res.ok) { errEl.textContent = data.error || 'Lỗi đăng nhập'; return; }
+      sessionStorage.setItem(TOKEN_KEY, data.token);
+      showDashboard();
+    } catch { errEl.textContent = 'Không kết nối được tới trạm cân.'; }
+  }
+
+  function logout() {
+    sessionStorage.removeItem(TOKEN_KEY);
+    if (pollTimer) clearInterval(pollTimer);
+    if (ticketTimer) clearInterval(ticketTimer);
+    document.getElementById('dashBox').classList.add('hidden');
+    document.getElementById('loginBox').classList.remove('hidden');
+  }
+
+  function showDashboard() {
+    document.getElementById('loginBox').classList.add('hidden');
+    document.getElementById('dashBox').classList.remove('hidden');
+    fetchStatus();
+    fetchTodayTickets();
+    if (pollTimer) clearInterval(pollTimer);
+    if (ticketTimer) clearInterval(ticketTimer);
+    pollTimer = setInterval(fetchStatus, 1000);
+    ticketTimer = setInterval(fetchTodayTickets, 5000);
+  }
+
+  function fmtTime(iso) {
+    if (!iso) return '---';
+    return new Date(iso).toLocaleString('vi-VN');
+  }
+
+  function badgeClass(st) {
+    if (st === 'Online') return 'bg-green';
+    if (st === 'Disabled') return 'bg-gray';
+    if (st === 'Connecting' || st === 'Reconnecting') return 'bg-amber';
+    return 'bg-red';
+  }
+
+  async function fetchStatus() {
+    try {
+      const res = await fetch('/api/status', { headers: headers() });
+      if (res.status === 401) { logout(); return; }
+      const data = await res.json();
+      if (res.status === 429) {
+        document.getElementById('connBadge').className = 'badge bg-red';
+        document.getElementById('connBadge').textContent = data.error || 'FULL';
+        return;
+      }
+      document.getElementById('connBadge').className = 'badge bg-green';
+      document.getElementById('connBadge').textContent = 'ĐANG GIÁM SÁT';
+      document.getElementById('stationTitle').textContent = data.stationName;
+      document.getElementById('lastUpdate').textContent = 'Cập nhật: ' + fmtTime(data.generatedAtUtc);
+
+      const wEl = document.getElementById('weightVal');
+      wEl.textContent = Number(data.currentWeight || 0).toLocaleString('vi-VN') + ' kg';
+      wEl.className = 'weight-val ' + (data.isScaleStable ? 'stable' : 'unstable');
+
+      const sEl = document.getElementById('stableBadge');
+      sEl.className = 'badge ' + (data.isScaleStable ? 'bg-green' : 'bg-red');
+      sEl.textContent = data.isScaleStable ? 'CÂN ỔN ĐỊNH' : 'ĐANG DAO ĐỘNG';
+
+      document.getElementById('pendingBadge').classList.toggle('hidden', !data.hasPendingVehicle);
+
+      const actSec = document.getElementById('activeSection');
+      const actList = document.getElementById('activeList');
+      if (data.activeIncidents && data.activeIncidents.length > 0) {
+        actSec.classList.remove('hidden');
+        actList.innerHTML = data.activeIncidents.map(i =>
+          `<div class="incident ${i.severity === 'Warning' ? 'warn' : ''}">
+            <strong>[${i.faultCode}] ${i.title}</strong><br/>
+            <span class="sub" style="color:#e2e8f0">${i.message}</span><br/>
+            <span class="sub">Lúc: ${fmtTime(i.occurredAtUtc)}</span>
+          </div>`).join('');
+      } else {
+        actSec.classList.add('hidden');
+        actList.innerHTML = '';
+      }
+
+      document.getElementById('devicesGrid').innerHTML = (data.devices || []).map(d =>
+        `<div class="dev-item">
+          <div class="dev-top"><span>${d.displayName}</span><span class="badge ${badgeClass(d.status)}">${d.status}</span></div>
+          <div class="sub" style="font-size:12px">Tín hiệu cuối: ${fmtTime(d.lastActivityUtc)}</div>
+          ${d.lastError ? `<div class="err" style="font-size:12px">${d.lastError}</div>` : ''}
+        </div>`).join('');
+
+      document.getElementById('historyBody').innerHTML = (data.incidentHistory || []).slice(0, 20).map(i =>
+        `<tr>
+          <td>${fmtTime(i.occurredAtUtc)}</td>
+          <td><strong>${i.faultCode}</strong></td>
+          <td>${i.message}</td>
+          <td><span class="badge ${i.isActive ? 'bg-red' : 'bg-green'}">${i.isActive ? 'Đang lỗi' : 'Đã xử lý'}</span></td>
+        </tr>`).join('');
+    } catch {
+      document.getElementById('connBadge').className = 'badge bg-red';
+      document.getElementById('connBadge').textContent = 'MẤT KẾT NỐI';
+    }
+  }
+
+  async function fetchTodayTickets() {
+    try {
+      const res = await fetch('/api/tickets/today', { headers: headers() });
+      if (res.status === 401) { logout(); return; }
+      if (!res.ok) return;
+      const data = await res.json();
+      const fmtKg = v => Number(v || 0).toLocaleString('vi-VN');
+      document.getElementById('ticketsSummary').textContent =
+        `Tổng phiếu: ${data.totalCount || 0} • Tổng hàng: ${fmtKg(data.totalNetWeight)} kg • Chờ lần 2: ${data.pendingCount || 0}`;
+
+      const list = data.tickets || [];
+      if (list.length === 0) {
+        document.getElementById('ticketsBody').innerHTML = '<tr><td colspan="7" class="sub">Chưa có phiếu cân nào trong ngày hôm nay.</td></tr>';
+        return;
+      }
+
+      document.getElementById('ticketsBody').innerHTML = list.map(t => {
+        const badge = t.isVoid ? 'bg-red' : (t.timeOut ? 'bg-green' : 'bg-amber');
+        const tIn = t.timeIn ? new Date(t.timeIn).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }) : '--';
+        const tOut = t.timeOut ? new Date(t.timeOut).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }) : '--';
+        return `<tr>
+          <td><strong>${t.ticketID || ''}</strong></td>
+          <td>${tIn} → ${tOut}</td>
+          <td><strong>${t.licensePlate || ''}</strong></td>
+          <td>${t.customerName || ''}</td>
+          <td>${t.productName || ''}</td>
+          <td>${fmtKg(t.grossWeight)} / ${fmtKg(t.tareWeight)} / <strong style="color:var(--green)">${fmtKg(t.netWeight)}</strong></td>
+          <td><span class="badge ${badge}">${t.status || ''}</span></td>
+        </tr>`;
+      }).join('');
+    } catch { }
+  }
+
+  async function loadSnapshot() {
+    const note = document.getElementById('camNote');
+    const img = document.getElementById('camImg');
+    note.textContent = 'Đang chụp ảnh...';
+    try {
+      const res = await fetch('/api/snapshot.jpg', { headers: headers() });
+      if (!res.ok) { note.textContent = 'Không chụp được ảnh Camera.'; return; }
+      const blob = await res.blob();
+      if (img.src) URL.revokeObjectURL(img.src);
+      img.src = URL.createObjectURL(blob);
+      img.style.display = 'block';
+      note.textContent = 'Chụp lúc: ' + new Date().toLocaleTimeString('vi-VN');
+    } catch { note.textContent = 'Lỗi kết nối khi chụp ảnh.'; }
+  }
+
+  document.getElementById('pinInput').addEventListener('keydown', e => { if (e.key === 'Enter') login(); });
+  if (sessionStorage.getItem(TOKEN_KEY)) showDashboard();
+</script>
+</body>
+</html>

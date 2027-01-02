@@ -298,6 +298,86 @@ namespace AutoWeighbridgeSystem.Services
             return false;
         }
 
+        /// <summary>
+        /// Chụp 1 ảnh JPEG nhẹ trực tiếp vào RAM (không cần bật Live View HWND).
+        /// Tự động đăng nhập ngầm nếu chưa có session.
+        /// </summary>
+        public async Task<byte[]?> CaptureSnapshotJpegAsync(CancellationToken ct = default)
+        {
+            if (_isDisposed) return null;
+
+            bool lockAcquired = false;
+            try
+            {
+                lockAcquired = await _lock.WaitAsync(TimeSpan.FromSeconds(2), ct).ConfigureAwait(false);
+                if (!lockAcquired) return null;
+
+                return await Task.Run(() => CaptureSnapshotInternal(), ct).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) { return null; }
+            catch (Exception ex)
+            {
+                Log.Warning(ex, "[CAMERA] Lỗi chụp ảnh snapshot trong RAM.");
+                return null;
+            }
+            finally
+            {
+                if (lockAcquired) _lock.Release();
+            }
+        }
+
+        private byte[]? CaptureSnapshotInternal()
+        {
+            if (_isDisposed || !Initialize()) return null;
+
+            var (ip, port, user, pass, channel) = GetCameraSettings();
+            if (string.IsNullOrEmpty(ip) || string.Equals(ip, "None", StringComparison.OrdinalIgnoreCase))
+                return null;
+
+            if (_userId < 0)
+            {
+                var deviceInfo = new CHCNetSDK.NET_DVR_DEVICEINFO_V30();
+                _userId = CHCNetSDK.NET_DVR_Login_V30(ip, (short)port, user, pass, ref deviceInfo);
+                if (_userId < 0)
+                {
+                    uint err = CHCNetSDK.NET_DVR_GetLastError();
+                    Log.Warning("[CAMERA] Snapshot Login thất bại tại {Ip}:{Port}. Mã lỗi: {ErrorCode}", ip, port, err);
+                    return null;
+                }
+            }
+
+            var jpegPara = new CHCNetSDK.NET_DVR_JPEGPARA
+            {
+                wPicSize = 0xFF,    // Tự động theo độ phân giải hiện tại của Camera
+                wPicQuality = 2     // Chất lượng vừa phải — nhẹ, gửi Telegram nhanh
+            };
+
+            byte[] buffer = new byte[512 * 1024];
+            uint sizeReturned = 0;
+
+            bool ok = CHCNetSDK.NET_DVR_CaptureJPEGPicture_NEW(
+                _userId, channel, ref jpegPara, buffer, (uint)buffer.Length, ref sizeReturned);
+
+            if (!ok)
+            {
+                // Fallback về D1 (2) nếu camera không hỗ trợ 0xFF
+                jpegPara.wPicSize = 2;
+                ok = CHCNetSDK.NET_DVR_CaptureJPEGPicture_NEW(
+                    _userId, channel, ref jpegPara, buffer, (uint)buffer.Length, ref sizeReturned);
+            }
+
+            if (!ok || sizeReturned == 0 || sizeReturned > buffer.Length)
+            {
+                uint err = CHCNetSDK.NET_DVR_GetLastError();
+                Log.Warning("[CAMERA] NET_DVR_CaptureJPEGPicture_NEW thất bại. Mã lỗi: {ErrorCode}", err);
+                return null;
+            }
+
+            var result = new byte[sizeReturned];
+            Buffer.BlockCopy(buffer, 0, result, 0, (int)sizeReturned);
+            return result;
+        }
+
         private void OnExceptionReceived(uint dwType, int lUserID, int lHandle, IntPtr pUser)
         {
             if (dwType == CHCNetSDK.EXCEPTION_RECONNECT || dwType == CHCNetSDK.EXCEPTION_ALARMRECONNECT)

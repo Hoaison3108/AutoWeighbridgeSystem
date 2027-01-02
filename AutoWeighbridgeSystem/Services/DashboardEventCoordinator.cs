@@ -25,6 +25,7 @@ namespace AutoWeighbridgeSystem.Services
         private readonly AlarmService _alarmService;
         private readonly SignalLightService _signalLightService;
         private readonly IConfiguration _configuration;
+        private readonly MonitorTelemetryService? _monitorTelemetry;
 
         // =========================================================================
         // CẤU HÌNH (đọc từ appsettings — tách ra khỏi ViewModel)
@@ -90,7 +91,8 @@ namespace AutoWeighbridgeSystem.Services
             HardwareWatchdogService hardwareWatchdog,
             AlarmService alarmService,
             SignalLightService signalLightService,
-            IConfiguration configuration)
+            IConfiguration configuration,
+            MonitorTelemetryService? monitorTelemetry = null)
         {
             _scaleService = scaleService;
             _rfidService = rfidService;
@@ -99,6 +101,7 @@ namespace AutoWeighbridgeSystem.Services
             _alarmService = alarmService;
             _signalLightService = signalLightService;
             _configuration = configuration;
+            _monitorTelemetry = monitorTelemetry;
 
             LoadConfiguration(configuration);
         }
@@ -296,6 +299,7 @@ namespace AutoWeighbridgeSystem.Services
         {
             // Thông báo watchdog vẫn nhận được tín hiệu
             _hardwareWatchdog.NotifyScaleDataReceived();
+            _monitorTelemetry?.UpdateScaleReading(weight, isStable, _dashboardWorkflow.HasPendingVehicle);
  
             // Chỉ set Online khi dữ liệu thực tế chạy vào — port open không đảm bảo thiết bị kết nối
             if (!_scaleDataReceived)
@@ -395,6 +399,7 @@ namespace AutoWeighbridgeSystem.Services
 
             Log.Information("[COORDINATOR] Nhận thẻ chuyến mới từ {Role}: {CardId} (Tải hiện tại: {Weight}kg)",
                 readerRole, cardId, _scaleService.CurrentWeight);
+            _monitorTelemetry?.RecordRfidAccepted(readerRole);
 
             // Kích hoạt đèn tín hiệu ngay khi nhận thẻ chuyến mới hợp lệ từ trạm cân (ScaleIn/ScaleOut)
             if (readerRole == ReaderRoles.ScaleIn || readerRole == ReaderRoles.ScaleOut)
@@ -498,6 +503,7 @@ namespace AutoWeighbridgeSystem.Services
                 scaleStatus = _scaleService.IsConnected ? HardwareConnectionStatus.Connecting : HardwareConnectionStatus.Offline;
 
             HardwareStatusChanged?.Invoke("Scale", scaleStatus);
+            _monitorTelemetry?.UpdateDeviceStatus("Scale", scaleStatus);
 
             // RFID: 'Online' (xanh) cho các reader có port đang mở sẵn sàng quét
             var connectedRoles = _rfidService.ConnectedReaderRoles;
@@ -518,6 +524,7 @@ namespace AutoWeighbridgeSystem.Services
                         : HardwareConnectionStatus.Offline;    // Port không mở / Không kết nối được (Red)
                 }
                 HardwareStatusChanged?.Invoke(role, status);
+                _monitorTelemetry?.UpdateDeviceStatus(role, status);
             }
 
             // Đồng bộ trạng thái phát sóng UHF thực tế của các anten tự động (Blink/Tắt)
@@ -530,6 +537,7 @@ namespace AutoWeighbridgeSystem.Services
         {
             _scaleDataReceived = false; // reset để lần kết nối lại phải nhận data mới được set Online
             _dashboardWorkflow.ClearPendingData();
+            _monitorTelemetry?.UpdateDeviceStatus("Scale", HardwareConnectionStatus.Offline);
             Application.Current?.Dispatcher?.InvokeAsync(() =>
             {
                 HardwareStatusChanged?.Invoke("Scale", HardwareConnectionStatus.Offline);
@@ -563,6 +571,7 @@ namespace AutoWeighbridgeSystem.Services
         /// <summary>Phản ứng khi một đầu đọc RFID mất kết nối.</summary>
         private void OnRfidReaderDisconnected(string roleName)
         {
+            _monitorTelemetry?.UpdateDeviceStatus(roleName, HardwareConnectionStatus.Offline);
             Application.Current?.Dispatcher?.InvokeAsync(() =>
             {
                 HardwareStatusChanged?.Invoke(roleName, HardwareConnectionStatus.Offline);
@@ -572,6 +581,7 @@ namespace AutoWeighbridgeSystem.Services
         /// <summary>Phản ứng khi một đầu đọc RFID kết nối lại thành công.</summary>
         private void OnRfidReaderReconnected(string roleName)
         {
+            _monitorTelemetry?.UpdateDeviceStatus(roleName, HardwareConnectionStatus.Online, markActivity: true);
             Application.Current?.Dispatcher.InvokeAsync(() =>
             {
                 HardwareStatusChanged?.Invoke(roleName, HardwareConnectionStatus.Online);

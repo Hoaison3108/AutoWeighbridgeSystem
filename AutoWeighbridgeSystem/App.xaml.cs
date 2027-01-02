@@ -100,6 +100,18 @@ namespace AutoWeighbridgeSystem
 
                 // KHỞI CHẠY LẬP LỊCH ĐỒNG BỘ GOOGLE SHEETS
                 ServiceProvider.GetRequiredService<GoogleSheetsSyncWorker>().Start();
+
+                // KHỞI CHẠY GIÁM SÁT LỖI ÂM THẦM & CẢNH BÁO TELEGRAM (GIAI ĐOẠN 1)
+                var monitorTelemetry = ServiceProvider.GetRequiredService<MonitorTelemetryService>();
+                ServiceProvider.GetRequiredService<CameraService>().HardwareStatusChanged +=
+                    status => monitorTelemetry.UpdateDeviceStatus("Camera", status, markActivity: status == AutoWeighbridgeSystem.Models.HardwareConnectionStatus.Online);
+                ServiceProvider.GetRequiredService<AlarmService>().HardwareStatusChanged +=
+                    status => monitorTelemetry.UpdateDeviceStatus("Alarm", status, markActivity: status == AutoWeighbridgeSystem.Models.HardwareConnectionStatus.Online);
+                ServiceProvider.GetRequiredService<SignalLightService>().HardwareStatusChanged +=
+                    status => monitorTelemetry.UpdateDeviceStatus("SignalLight", status, markActivity: status == AutoWeighbridgeSystem.Models.HardwareConnectionStatus.Online);
+                ServiceProvider.GetRequiredService<SilentFaultDetector>().Start();
+                ServiceProvider.GetRequiredService<MonitorHttpServer>().Start();
+                ServiceProvider.GetRequiredService<CloudflareTunnelService>().StartIfEnabled();
                 // =======================================================
                 // 4. HIỂN THỊ MÀN HÌNH ĐĂNG NHẬP
                 // =======================================================
@@ -161,6 +173,19 @@ namespace AutoWeighbridgeSystem
             services.AddSingleton<BackgroundAutomationService>();
             services.AddSingleton<ViewTrackerService>();
             services.AddSingleton<CameraService>();
+            services.AddSingleton<MonitorTelemetryService>();
+            services.AddSingleton<TelegramAlertService>();
+            services.AddSingleton<SilentFaultDetector>(sp => new SilentFaultDetector(
+                sp.GetRequiredService<MonitorTelemetryService>(),
+                sp.GetRequiredService<TelegramAlertService>(),
+                sp.GetRequiredService<IConfiguration>(),
+                ct => sp.GetRequiredService<CameraService>().CaptureSnapshotJpegAsync(ct)));
+            services.AddSingleton<MonitorHttpServer>(sp => new MonitorHttpServer(
+                sp.GetRequiredService<MonitorTelemetryService>(),
+                sp.GetRequiredService<IConfiguration>(),
+                ct => sp.GetRequiredService<CameraService>().CaptureSnapshotJpegAsync(ct),
+                dbContextFactory: sp.GetRequiredService<IDbContextFactory<AppDbContext>>()));
+            services.AddSingleton<CloudflareTunnelService>();
             services.AddSingleton<GoogleSheetsExportService>();
             services.AddSingleton<GoogleSheetsSyncWorker>();
 
@@ -320,6 +345,20 @@ namespace AutoWeighbridgeSystem
                     {
                         googleSheetsWorker.Dispose();
                         Log.Information("[APP] Đã dừng luồng đồng bộ Google Sheets.");
+                    }
+
+                    var monitorServer = ServiceProvider.GetService<MonitorHttpServer>();
+                    if (monitorServer != null)
+                    {
+                        monitorServer.Dispose();
+                        Log.Information("[APP] Đã đóng Web Monitor HTTP Server.");
+                    }
+
+                    var tunnelService = ServiceProvider.GetService<CloudflareTunnelService>();
+                    if (tunnelService != null)
+                    {
+                        tunnelService.Dispose();
+                        Log.Information("[APP] Đã dừng Cloudflare Tunnel.");
                     }
                 }
             }

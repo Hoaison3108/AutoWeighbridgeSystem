@@ -6,6 +6,9 @@
 # dotenv files
 .env
 
+# Large third-party binaries
+AutoWeighbridgeSystem/Tools/*.exe
+
 # User-specific files
 *.rsuser
 *.suo

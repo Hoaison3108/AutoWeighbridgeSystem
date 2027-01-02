@@ -22,6 +22,7 @@ namespace AutoWeighbridgeSystem.Services
         private readonly SystemClockService _systemClock;
         private readonly IUserNotificationService _notificationService;
         private readonly Microsoft.Extensions.Configuration.IConfiguration _configuration;
+        private readonly MonitorTelemetryService? _monitorTelemetry;
         private CancellationTokenSource? _cts;
         private Task? _backgroundTask;
 
@@ -30,13 +31,15 @@ namespace AutoWeighbridgeSystem.Services
             IDbContextFactory<AppDbContext> dbContextFactory,
             SystemClockService systemClock,
             IUserNotificationService notificationService,
-            Microsoft.Extensions.Configuration.IConfiguration configuration)
+            Microsoft.Extensions.Configuration.IConfiguration configuration,
+            MonitorTelemetryService? monitorTelemetry = null)
         {
             _exportService = exportService;
             _dbContextFactory = dbContextFactory;
             _systemClock = systemClock;
             _notificationService = notificationService;
             _configuration = configuration;
+            _monitorTelemetry = monitorTelemetry;
         }
 
         public void Start()
@@ -112,8 +115,13 @@ namespace AutoWeighbridgeSystem.Services
 
                 // Kiểm tra kết quả trả về — thất bại thì thông báo rõ ràng lên UI
                 bool syncSuccess = await _exportService.SyncDailyTicketsAsync(tickets);
-                if (!syncSuccess)
+                if (syncSuccess)
                 {
+                    _monitorTelemetry?.UpdateDeviceStatus("GoogleSheets", HardwareConnectionStatus.Online, markActivity: true);
+                }
+                else
+                {
+                    _monitorTelemetry?.UpdateDeviceStatus("GoogleSheets", HardwareConnectionStatus.Offline, "Đồng bộ Google Sheets thất bại");
                     Log.Warning("[GOOGLE_SHEETS_WORKER] Đồng bộ tự động thất bại lúc {Time}.", targetDate.ToString("HH:mm dd/MM/yyyy"));
                     _notificationService.ShowError(
                         $"Đồng bộ tự động Google Sheets lúc {DateTime.Now:HH:mm} thất bại!\n" +
@@ -125,6 +133,7 @@ namespace AutoWeighbridgeSystem.Services
             }
             catch (Exception ex)
             {
+                _monitorTelemetry?.UpdateDeviceStatus("GoogleSheets", HardwareConnectionStatus.Offline, ex.Message);
                 Log.Error(ex, "[GOOGLE_SHEETS_WORKER] Lỗi khi trích xuất dữ liệu Database để đồng bộ.");
                 _notificationService.ShowError(
                     $"Lỗi đồng bộ tự động Google Sheets: {ex.Message}",

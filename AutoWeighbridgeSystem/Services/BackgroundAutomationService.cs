@@ -24,6 +24,7 @@ namespace AutoWeighbridgeSystem.Services
         private readonly AlarmService _alarmService;
         private readonly ViewTrackerService _viewTracker;
         private readonly SignalLightService _signalLightService;
+        private readonly SilentFaultDetector? _faultDetector;
 
         private readonly decimal _minWeightThreshold;
         private readonly int _registrationQueueTimeoutSeconds;
@@ -53,7 +54,8 @@ namespace AutoWeighbridgeSystem.Services
             IUserNotificationService notificationService,
             AlarmService alarmService,
             ViewTrackerService viewTracker,
-            SignalLightService signalLightService)
+            SignalLightService signalLightService,
+            SilentFaultDetector? faultDetector = null)
         {
             _coordinator = coordinator;
             _saveService = saveService;
@@ -65,6 +67,7 @@ namespace AutoWeighbridgeSystem.Services
             _alarmService = alarmService;
             _viewTracker = viewTracker;
             _signalLightService = signalLightService;
+            _faultDetector = faultDetector;
 
             // Khởi tạo các kết nối COM của đèn ngầm từ lúc bật app để phản hồi tức thời
             _signalLightService.Initialize();
@@ -121,6 +124,7 @@ namespace AutoWeighbridgeSystem.Services
 
                     // Đánh thức RFID và ghi nhận lưu thành công để phục vụ cân nối đuôi
                     _coordinator.MarkAsSaved(pendingData.RfidTagId, result.FinalWeight);
+                    _faultDetector?.NotifySaveSuccess();
 
                     // CHỈ HIỆN TOAST NẾU NGƯỜI DÙNG ĐANG KHÔNG Ở TAB DASHBOARD
                     if (_viewTracker.CurrentView != ViewType.Dashboard)
@@ -143,6 +147,8 @@ namespace AutoWeighbridgeSystem.Services
 
                     Log.Warning("[AUTOMATION] Lưu phiếu tự động thất bại ({Plate}): {Message}", pendingData.LicensePlate, reason);
                     _coordinator.NotifyCameraMessage($"⚠️ {pendingData.LicensePlate}: {reason}", autoHide: true);
+                    if (_faultDetector != null)
+                        _ = _faultDetector.ReportSaveFailureAsync(pendingData.LicensePlate, reason);
 
                     if (_viewTracker.CurrentView != ViewType.Dashboard)
                     {
