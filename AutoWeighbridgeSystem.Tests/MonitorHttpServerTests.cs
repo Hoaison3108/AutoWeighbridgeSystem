@@ -194,19 +194,22 @@ namespace AutoWeighbridgeSystem.Tests
 
             using (var db = dbFactory.CreateDbContext())
             {
-                db.WeighingTickets.Add(new WeighingTicket
+                for (int i = 1; i <= 105; i++)
                 {
-                    TicketID = "2701020001",
-                    LicensePlate = "86C-12345",
-                    CustomerName = "Khách A",
-                    ProductName = "Đá 1x2",
-                    GrossWeight = 30_000m,
-                    TareWeight = 10_000m,
-                    NetWeight = 20_000m,
-                    TimeIn = DateTime.Today.AddHours(8),
-                    TimeOut = DateTime.Today.AddHours(8).AddMinutes(5),
-                    IsVoid = false
-                });
+                    db.WeighingTickets.Add(new WeighingTicket
+                    {
+                        TicketID = $"270102{i:D4}",
+                        LicensePlate = "86C-12345",
+                        CustomerName = "Khách A",
+                        ProductName = "Đá 1x2",
+                        GrossWeight = 30_000m,
+                        TareWeight = 10_000m,
+                        NetWeight = 20_000m,
+                        TimeIn = DateTime.Today.AddMinutes(i),
+                        TimeOut = DateTime.Today.AddMinutes(i + 2),
+                        IsVoid = false
+                    });
+                }
                 db.WeighingTickets.Add(new WeighingTicket
                 {
                     TicketID = "2701010099",
@@ -234,9 +237,12 @@ namespace AutoWeighbridgeSystem.Tests
             using var resp = await client.SendAsync(req);
             Assert.Equal(HttpStatusCode.OK, resp.StatusCode);
             string json = await resp.Content.ReadAsStringAsync();
+            using var doc = JsonDocument.Parse(json);
+            Assert.Equal(105, doc.RootElement.GetProperty("totalCount").GetInt32());
+            Assert.Equal(105, doc.RootElement.GetProperty("tickets").GetArrayLength());
             Assert.Contains("2701020001", json);
+            Assert.Contains("2701020105", json);
             Assert.DoesNotContain("2701010099", json);
-            Assert.Contains("20000", json);
         }
 
         public void Dispose()

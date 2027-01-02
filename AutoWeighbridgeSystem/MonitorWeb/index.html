@@ -6,40 +6,40 @@
   <title>Giám Sát Trạm Cân Tự Động (Read-Only)</title>
   <style>
     :root {
-      --bg: #0f172a; --card: #1e293b; --border: #334155;
-      --text: #f8fafc; --muted: #94a3b8;
-      --green: #10b981; --red: #ef4444; --amber: #f59e0b; --blue: #38bdf8;
+      --bg: #f1f5f9; --card: #ffffff; --border: #e2e8f0;
+      --text: #0f172a; --muted: #475569;
+      --green: #059669; --red: #dc2626; --amber: #d97706; --blue: #0284c7;
     }
     * { box-sizing: border-box; margin: 0; padding: 0; }
     body { font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; background: var(--bg); color: var(--text); padding: 16px; }
     .container { max-width: 1120px; margin: 0 auto; }
-    .card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 16px; margin-bottom: 16px; }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 16px; margin-bottom: 16px; box-shadow: 0 1px 3px rgba(15,23,42,0.06); }
     .header { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
     .title { font-size: 18px; font-weight: 700; color: var(--blue); }
     .sub { font-size: 13px; color: var(--muted); }
     .btn { background: #2563eb; color: #fff; border: none; border-radius: 8px; padding: 10px 16px; font-weight: 600; cursor: pointer; font-size: 14px; }
     .btn:hover { opacity: .92; }
-    .btn-ghost { background: #334155; }
+    .btn-ghost { background: #e2e8f0; color: #0f172a; }
     .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
-    .weight-box { text-align: center; padding: 20px; border-radius: 12px; background: #020617; border: 2px solid var(--border); }
+    .weight-box { text-align: center; padding: 20px; border-radius: 12px; background: #f8fafc; border: 2px solid var(--border); }
     .weight-val { font-size: 52px; font-weight: 800; font-variant-numeric: tabular-nums; letter-spacing: 1px; }
     .stable { color: var(--green); }
     .unstable { color: var(--red); }
     .badge { display: inline-block; padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 700; }
-    .bg-green { background: rgba(16,185,129,.18); color: var(--green); }
-    .bg-red { background: rgba(239,68,68,.18); color: var(--red); }
-    .bg-amber { background: rgba(245,158,11,.18); color: var(--amber); }
-    .bg-gray { background: rgba(148,163,184,.18); color: var(--muted); }
-    .dev-item { background: #0f172a; border: 1px solid var(--border); border-radius: 10px; padding: 12px; }
+    .bg-green { background: rgba(5,150,105,.12); color: var(--green); }
+    .bg-red { background: rgba(220,38,38,.12); color: var(--red); }
+    .bg-amber { background: rgba(217,119,6,.14); color: var(--amber); }
+    .bg-gray { background: rgba(100,116,139,.14); color: var(--muted); }
+    .dev-item { background: #f8fafc; border: 1px solid var(--border); border-radius: 10px; padding: 12px; }
     .dev-top { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; font-weight: 600; font-size: 14px; }
-    .incident { border-left: 4px solid var(--red); background: rgba(239,68,68,.1); padding: 12px; border-radius: 8px; margin-bottom: 10px; }
-    .incident.warn { border-left-color: var(--amber); background: rgba(245,158,11,.1); }
-    .cam-img { width: 100%; max-height: 380px; object-fit: contain; border-radius: 8px; background: #020617; margin-top: 10px; display: none; }
+    .incident { border-left: 4px solid var(--red); background: rgba(220,38,38,.06); padding: 12px; border-radius: 8px; margin-bottom: 10px; }
+    .incident.warn { border-left-color: var(--amber); background: rgba(217,119,6,.08); }
+    .cam-img { width: 100%; max-height: 380px; object-fit: contain; border-radius: 8px; background: #f8fafc; border: 1px solid var(--border); margin-top: 10px; display: none; }
     table { width: 100%; border-collapse: collapse; font-size: 13px; }
     th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); }
-    th { color: var(--muted); font-weight: 600; }
+    th { color: var(--muted); font-weight: 600; background: #f8fafc; }
     #loginBox { max-width: 380px; margin: 70px auto; }
-    input { width: 100%; padding: 12px; border-radius: 8px; border: 1px solid var(--border); background: #0f172a; color: #fff; font-size: 16px; margin: 10px 0 14px; }
+    input { width: 100%; padding: 12px; border-radius: 8px; border: 1px solid var(--border); background: #ffffff; color: var(--text); font-size: 16px; margin: 10px 0 14px; }
     .err { color: var(--red); font-size: 13px; margin-top: 8px; }
     .hidden { display: none; }
   </style>
@@ -228,7 +228,7 @@
         actList.innerHTML = data.activeIncidents.map(i =>
           `<div class="incident ${i.severity === 'Warning' ? 'warn' : ''}">
             <strong>[${i.faultCode}] ${i.title}</strong><br/>
-            <span class="sub" style="color:#e2e8f0">${i.message}</span><br/>
+            <span class="sub" style="color:#334155">${i.message}</span><br/>
             <span class="sub">Lúc: ${fmtTime(i.occurredAtUtc)}</span>
           </div>`).join('');
       } else {
@@ -246,7 +246,7 @@
       document.getElementById('historyBody').innerHTML = (data.incidentHistory || []).slice(0, 20).map(i =>
         `<tr>
           <td>${fmtTime(i.occurredAtUtc)}</td>
-          <td><strong>${i.faultCode}</strong></td>
+          <td>${i.faultCode}</td>
           <td>${i.message}</td>
           <td><span class="badge ${i.isActive ? 'bg-red' : 'bg-green'}">${i.isActive ? 'Đang lỗi' : 'Đã xử lý'}</span></td>
         </tr>`).join('');
@@ -264,7 +264,7 @@
       const data = await res.json();
       const fmtKg = v => Number(v || 0).toLocaleString('vi-VN');
       document.getElementById('ticketsSummary').textContent =
-        `Tổng phiếu: ${data.totalCount || 0} • Tổng hàng: ${fmtKg(data.totalNetWeight)} kg • Chờ lần 2: ${data.pendingCount || 0}`;
+        `Số chuyến hôm nay: ${data.totalCount || 0} • Đang chờ lần 2: ${data.pendingCount || 0}`;
 
       const list = data.tickets || [];
       if (list.length === 0) {

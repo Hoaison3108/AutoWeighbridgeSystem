@@ -303,10 +303,16 @@ namespace AutoWeighbridgeSystem.Services
                 var items = JsonSerializer.Deserialize<List<MonitorIncident>>(json);
                 if (items == null) return;
 
+                var now = _utcNow();
                 lock (_incidentHistory)
                 {
                     _incidentHistory.Clear();
-                    _incidentHistory.AddRange(items.TakeLast(MaxHistoryCount));
+                    foreach (var item in items.TakeLast(MaxHistoryCount))
+                    {
+                        _incidentHistory.Add(item.ResolvedAtUtc == null
+                            ? item with { ResolvedAtUtc = now }
+                            : item);
+                    }
                 }
             }
             catch (Exception ex)

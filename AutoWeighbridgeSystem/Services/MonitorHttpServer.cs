@@ -349,7 +349,7 @@ namespace AutoWeighbridgeSystem.Services
         {
             if (_dbContextFactory == null)
             {
-                return new { totalCount = 0, totalNetWeight = 0m, pendingCount = 0, tickets = Array.Empty<object>() };
+                return new { totalCount = 0, pendingCount = 0, tickets = Array.Empty<object>() };
             }
 
             try
@@ -360,7 +360,6 @@ namespace AutoWeighbridgeSystem.Services
                     .AsNoTracking()
                     .Where(t => t.TimeIn >= today)
                     .OrderByDescending(t => t.TimeIn)
-                    .Take(100)
                     .Select(t => new
                     {
                         t.TicketID,
@@ -379,13 +378,11 @@ namespace AutoWeighbridgeSystem.Services
                     .ConfigureAwait(false);
 
                 int totalCount = list.Count(t => !t.IsVoid);
-                decimal totalNetWeight = list.Where(t => !t.IsVoid && t.TimeOut.HasValue).Sum(t => t.NetWeight);
                 int pendingCount = list.Count(t => !t.IsVoid && !t.TimeOut.HasValue);
 
                 return new
                 {
                     totalCount,
-                    totalNetWeight,
                     pendingCount,
                     tickets = list
                 };
@@ -393,7 +390,7 @@ namespace AutoWeighbridgeSystem.Services
             catch (Exception ex)
             {
                 Log.Warning(ex, "[MONITOR_HTTP] Lỗi truy vấn danh sách phiếu cân trong ngày");
-                return new { totalCount = 0, totalNetWeight = 0m, pendingCount = 0, tickets = Array.Empty<object>() };
+                return new { totalCount = 0, pendingCount = 0, tickets = Array.Empty<object>() };
             }
         }
 
