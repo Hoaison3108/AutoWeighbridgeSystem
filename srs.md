@@ -2,8 +2,8 @@
 
 **Dự án:** Hệ Thống Điều Hành Trạm Cân Tự Động (AutoWeighbridgeSystem)  
 **Đơn vị vận hành:** Công ty Khai thác Khoáng Sản Rạng Đông  
-**Phiên bản hiện tại:** V2.4.0 (Industrial Stability & Hikvision Native SDK Release)  
-**Ngày cập nhật:** 30/11/2026  
+**Phiên bản hiện tại:** V2.4.7 (Two-Way Weighbridge & Hardware Resilience Release)  
+**Ngày cập nhật:** 02/01/2027  
 
 ---
 
@@ -396,6 +396,17 @@ Khi khởi động ứng dụng, `RfidBusinessService` nạp toàn bộ danh sá
     - **Đồng bộ `Auto Mode` & Chống xử lý trùng 2 nơi (`BackgroundAutomationService.cs`, `VehicleRegistrationViewModel.cs`):** Đồng bộ thuộc tính `IsRegistrationAutoMode` thời gian thực từ UI; nhường toàn quyền cho `VehicleRegistrationViewModel` khi đang ở tab Đăng ký xe để loại bỏ hoàn toàn lỗi cập nhật bì và hú còi trùng 2 lần.
     - **Bảo toàn dữ liệu form & Phân luồng rõ ràng:** Quẹt thẻ chưa đăng ký chỉ điền `RfidCardId` (không xóa trắng Biển số & Khách hàng đã nhập); quẹt thẻ đã đăng ký chỉ tự động cập nhật bì khi `Auto Mode = ON` **và** có xe trên cân ($\ge 200\text{ kg}$), ngược lại chỉ nạp thông tin xe lên form để xem/sửa.
     - **Sửa lỗi đè chữ giao diện (`VehicleRegistrationView.xaml`):** Chia 2 cột cố định giữa tiêu đề `DANH SÁCH XE ĐÃ ĐĂNG KÝ` và khung `🔍 TÌM KIẾM:`.
+16. **Đồng bộ khóa chống cân đúp cho trạm cân 2 chiều `ScaleIn` + `ScaleOut` (PLAN-342):**
+    - **Dùng chung Cooldown bàn cân (`DashboardWorkflowService.cs`):** Gộp nhóm `ReaderRoles.ScaleIn` và `ReaderRoles.ScaleOut` vào cùng khóa `Weighbridge_{cardId}` trong `ShouldIgnoreRfidRead`, tránh quẹt đúp và nháy đèn 2 lần khi cả hai đầu đọc cùng bắt thẻ.
+    - **Khóa Zero-Crossing sớm & Hoàn tác khi lỗi (`DashboardWorkflowService.cs`, `DashboardEventCoordinator.cs`, `BackgroundAutomationService.cs`):** Đưa thẻ vào `_awaitingZeroCrossingCards` ngay tại thời điểm phát `SaveNow` / `SaveWithPending` để chặn đầu đọc đối diện lưu đúp trong lúc chờ SQL/Camera; bổ sung `CancelInFlightSaveLock` tự động gỡ khóa nếu `ExecuteSaveAsync` thất bại.
+    - **Kiểm chứng Unit Test (`DashboardWorkflowServiceTests.cs`):** Cập nhật và bổ sung test cho kịch bản cân 2 chiều dùng chung khóa và hoàn tác khóa khi lưu lỗi.
+17. **Khắc phục điểm mù Watchdog RFID `Always-Ready` & Đóng cổng an toàn (PLAN-343):**
+    - **Health-Check định kỳ khi `Always-Ready` (`HopelandSdkDriver.cs`):** Trong `StartHeartbeat()` (chu kỳ 30s), nếu không có sự kiện thẻ mới trong 30s gần nhất, thực hiện tạm `Stop` → `CheckConnect` → bật lại `GetEPC` trong `_driverLock`; tự động ngắt và phát `Disconnected` sau 3 lần thất bại liên tiếp.
+    - **Đóng cổng không block & Dọn dẹp CTS (`HopelandSdkDriver.cs`, `RfidMultiService.cs`):** Bọc `Stop`/`CloseConn` trong `CloseSdkConnectionWithTimeout(..., 1500ms)` chống treo luồng reconnect khi driver USB lỗi; hủy và `Dispose()` `_heartbeatCts` / `ReconnectCts` đúng vòng đời.
+18. **Đồng bộ đóng/mở COM, khóa nguyên tử & căn chỉnh Watchdog đầu cân (PLAN-344):**
+    - **Chờ đóng handle COM trước khi mở lại (`ScaleService.cs`):** Lưu `_closingPortTask` trong `SafeClosePort()` và chờ hoàn tất tối đa `1500ms` (`WaitForPortClose` / `WaitForPortCloseAsync`) trước khi mở lại cổng trong `OpenPort()` và `StartReconnectLoop()`, loại bỏ lỗi `Access Denied` khi driver USB nhả handle chậm.
+    - **Khóa nguyên tử `HandleDisconnect` (`ScaleService.cs`):** Thay cờ `volatile bool` bằng `Interlocked.CompareExchange` trên `_reconnectingFlag` để đảm bảo chỉ duy nhất 1 luồng khởi chạy `StartReconnectLoop`.
+    - **Căn chỉnh chu kỳ quét Watchdog (`HardwareWatchdogService.cs`):** Tính chu kỳ kiểm tra động `Math.Clamp(hardwareWatchdogSeconds / 2, 2, 10)` giây để phát hiện mất tín hiệu đầu cân đúng ngưỡng cấu hình.
 
 ### Phiên bản V2.3.8 (22/05/2026)
 - Tối ưu thuật toán cân nối đuôi (Platoon Weighing): Cho phép cân xe liên tục chỉ cần khác mã thẻ, loại bỏ điều kiện chờ dao động về 0.

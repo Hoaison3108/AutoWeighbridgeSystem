@@ -52,14 +52,15 @@ namespace AutoWeighbridgeSystem.Services
             }
 
             var token = _watchdogCts.Token;
+            // [PLAN-344] Căn chỉnh chu kỳ quét theo ngưỡng cấu hình (2s..10s) để phát hiện đúng hạn
+            int checkIntervalSeconds = Math.Clamp(hardwareWatchdogSeconds / 2, 2, 10);
             Task.Run(async () =>
             {
                 try
                 {
                     while (!token.IsCancellationRequested)
                     {
-                        // Kiểm tra định kỳ mỗi 10 giây để đảm bảo phản ứng nhanh ngay khi đạt ngưỡng timeout
-                        await Task.Delay(TimeSpan.FromSeconds(10), token);
+                        await Task.Delay(TimeSpan.FromSeconds(checkIntervalSeconds), token);
                         
                         if ((DateTime.Now - _lastScaleDataReceivedTime).TotalSeconds > hardwareWatchdogSeconds)
                         {

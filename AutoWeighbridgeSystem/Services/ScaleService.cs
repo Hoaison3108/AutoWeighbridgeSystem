@@ -66,7 +66,8 @@ namespace AutoWeighbridgeSystem.Services
         // TRẠNG THÁI RECONNECT
         // =========================================================================
         private volatile bool _isConnected = false;
-        private volatile bool _isReconnecting = false;
+        private int _reconnectingFlag = 0;
+        private Task _closingPortTask = Task.CompletedTask;
         private CancellationTokenSource _reconnectCts = new CancellationTokenSource();
 
         /// <summary>Các mốc thời gian chờ (giây) giữa các lần thử kết nối lại.</summary>
@@ -101,7 +102,7 @@ namespace AutoWeighbridgeSystem.Services
         public bool IsConnected => _isConnected;
 
         /// <summary><c>true</c> khi đang trong tiến trình tự động kết nối lại ngầm.</summary>
-        public bool IsReconnecting => _isReconnecting;
+        public bool IsReconnecting => Interlocked.CompareExchange(ref _reconnectingFlag, 0, 0) == 1;
 
         /// <summary><c>true</c> nếu đầu cân bị vô hiệu hóa (cấu hình là 'None').</summary>
         public bool IsDisabled => _portName == "None";
@@ -186,11 +187,12 @@ namespace AutoWeighbridgeSystem.Services
             if (string.IsNullOrEmpty(_portName) || _portName == "None") return;
             try
             {
-                // Giải phóng port cũ nếu còn tồn tại
+                // Giải phóng port cũ và chờ đóng hoàn tất (tối đa 1500ms) để tránh lỗi Access Denied
                 SafeClosePort();
+                WaitForPortClose(1500);
 
-                // Khoảng chờ an toàn để Windows OS và Driver USB-Serial nhả hoàn toàn handle cũ
-                Thread.Sleep(300);
+                // Khoảng chờ an toàn để Windows OS và Driver USB-Serial ổn định handle
+                Thread.Sleep(200);
 
                 lock (_portLock)
                 {
@@ -221,9 +223,8 @@ namespace AutoWeighbridgeSystem.Services
                 Log.Error(ex, "[SCALE] Lỗi khởi tạo cổng {Port}. Kích hoạt vòng lặp tự động kết nối lại...", _portName);
                 SafeClosePort();
                 Disconnected?.Invoke();
-                if (!_isReconnecting)
+                if (Interlocked.CompareExchange(ref _reconnectingFlag, 1, 0) == 0)
                 {
-                    _isReconnecting = true;
                     StartReconnectLoop();
                 }
             }
@@ -399,7 +400,7 @@ namespace AutoWeighbridgeSystem.Services
         /// </summary>
         public void ForceReconnect()
         {
-            if (!_isReconnecting && !IsDisabled)
+            if (!IsReconnecting && !IsDisabled)
             {
                 Log.Warning("[SCALE] Watchdog yêu cầu Force Reconnect tại {Port}...", _portName);
                 Task.Run(() => HandleDisconnect());
@@ -412,11 +413,10 @@ namespace AutoWeighbridgeSystem.Services
         /// </summary>
         private void HandleDisconnect()
         {
-            // Chỉ xử lý một lần nếu đang reconnect
-            if (_isReconnecting) return;
+            // [PLAN-344] Khóa nguyên tử để đảm bảo chỉ duy nhất 1 luồng được khởi chạy vòng lặp reconnect
+            if (Interlocked.CompareExchange(ref _reconnectingFlag, 1, 0) != 0) return;
 
             _isConnected = false;
-            _isReconnecting = true;
             IsScaleStable = false; // Lập tức tắt cờ ổn định để giao diện chuyển đèn đỏ cảnh báo
 
             Log.Warning("[SCALE] Phát hiện mất kết nối đầu cân tại {Port}. Bắt đầu thử kết nối lại...", _portName);
@@ -428,7 +428,7 @@ namespace AutoWeighbridgeSystem.Services
 
         /// <summary>
         /// Đóng port hiện tại một cách an toàn, unsubscribe events, bỏ qua mọi exception.
-        /// Sử dụng _portLock độc lập và chạy giải phóng trong nền để tuyệt đối không block UI Thread.
+        /// Sử dụng _portLock độc lập và lưu <see cref="_closingPortTask"/> để luồng reconnect chờ handle nhả xong.
         /// </summary>
         private void SafeClosePort()
         {
@@ -446,7 +446,7 @@ namespace AutoWeighbridgeSystem.Services
 
                         // Chạy Close/Dispose trong task nền — nếu driver USB Windows bị treo,
                         // luồng chính và đồng hồ giao diện vẫn chạy mượt mà 60 FPS không bao giờ bị đơ
-                        Task.Run(() =>
+                        _closingPortTask = Task.Run(() =>
                         {
                             try
                             {
@@ -466,17 +466,39 @@ namespace AutoWeighbridgeSystem.Services
             }
         }
 
+        private void WaitForPortClose(int timeoutMs)
+        {
+            Task closeTask;
+            lock (_portLock) { closeTask = _closingPortTask; }
+            try { closeTask.Wait(timeoutMs); } catch { }
+        }
+
+        private async Task WaitForPortCloseAsync(int timeoutMs, CancellationToken token)
+        {
+            Task closeTask;
+            lock (_portLock) { closeTask = _closingPortTask; }
+            try
+            {
+                await Task.WhenAny(closeTask, Task.Delay(timeoutMs, token)).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) { throw; }
+            catch { }
+        }
+
         /// <summary>
         /// Vòng lặp thử kết nối lại với backoff tăng dần:
-        /// 5s → 5s → 10s → 30s → 60s (lặp lại ở 60s).
+        /// 1s → 2s → 5s → 10s → 30s → 60s (lặp lại ở 60s).
         /// Dừng lại khi kết nối thành công hoặc khi <see cref="Dispose"/> được gọi.
         /// </summary>
         private void StartReconnectLoop()
         {
-            // Hủy vòng lặp cũ nếu có
-            _reconnectCts.Cancel();
-            _reconnectCts = new CancellationTokenSource();
-            var token = _reconnectCts.Token;
+            // Hủy và giải phóng vòng lặp cũ nếu có
+            var oldCts = _reconnectCts;
+            var newCts = new CancellationTokenSource();
+            _reconnectCts = newCts;
+            try { oldCts.Cancel(); } catch { }
+            try { oldCts.Dispose(); } catch { }
+            var token = newCts.Token;
 
             Task.Run(async () =>
             {
@@ -502,9 +524,10 @@ namespace AutoWeighbridgeSystem.Services
 
                     try
                     {
-                        // Đảm bảo handle cũ được đóng hoàn toàn trước khi thử mở mới
+                        // Đảm bảo handle cũ được đóng hoàn toàn trước khi thử mở mới (tối đa 1500ms)
                         SafeClosePort();
-                        await Task.Delay(300, token);
+                        await WaitForPortCloseAsync(1500, token);
+                        await Task.Delay(200, token);
 
                         // Thử mở lại cổng
                         var testPort = new SerialPort(_portName, _baudRate, _parity, _dataBits, _stopBits)
@@ -528,7 +551,7 @@ namespace AutoWeighbridgeSystem.Services
                                 _serialPort = testPort;
                             }
                             _isConnected = true;
-                            _isReconnecting = false;
+                            Interlocked.Exchange(ref _reconnectingFlag, 0);
 
                             lock (_weightBuffer) _weightBuffer.Clear();
                             lock (_incomingDataBuffer) _incomingDataBuffer.Clear();
@@ -552,7 +575,7 @@ namespace AutoWeighbridgeSystem.Services
                     attempt++;
                 }
 
-                _isReconnecting = false;
+                Interlocked.Exchange(ref _reconnectingFlag, 0);
             }, token);
         }
 

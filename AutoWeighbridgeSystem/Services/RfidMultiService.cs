@@ -323,9 +323,12 @@ namespace AutoWeighbridgeSystem.Services
 
         private void StartReconnectLoop(RfidReaderEntry entry)
         {
-            entry.ReconnectCts.Cancel();
-            entry.ReconnectCts = new CancellationTokenSource();
-            var token = entry.ReconnectCts.Token;
+            var oldCts = entry.ReconnectCts;
+            var newCts = new CancellationTokenSource();
+            entry.ReconnectCts = newCts;
+            try { oldCts.Cancel(); } catch { }
+            try { oldCts.Dispose(); } catch { }
+            var token = newCts.Token;
 
             Task.Run(async () =>
             {

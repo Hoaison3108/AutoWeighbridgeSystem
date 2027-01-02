@@ -261,12 +261,17 @@ namespace AutoWeighbridgeSystem.Services.RfidDrivers
         public void PortClosing(string connId)
         {
             Log.Warning("[RFID-Hopeland] PortClosing: {ConnId}", connId);
+            CancellationTokenSource? ctsToDispose;
             lock (_driverLock)
             {
                 _connId = null;
                 _isHardwareInventoryActive = false;
                 _isReading = false;
+                ctsToDispose = _heartbeatCts;
+                _heartbeatCts = null;
             }
+            try { ctsToDispose?.Cancel(); } catch { }
+            try { ctsToDispose?.Dispose(); } catch { }
             Disconnected?.Invoke();
         }
 
@@ -289,9 +294,17 @@ namespace AutoWeighbridgeSystem.Services.RfidDrivers
 
         private void StartHeartbeat()
         {
-            _heartbeatCts?.Cancel();
-            _heartbeatCts = new CancellationTokenSource();
-            var token = _heartbeatCts.Token;
+            CancellationTokenSource? oldCts;
+            var newCts = new CancellationTokenSource();
+            lock (_driverLock)
+            {
+                oldCts = _heartbeatCts;
+                _heartbeatCts = newCts;
+            }
+            try { oldCts?.Cancel(); } catch { }
+            try { oldCts?.Dispose(); } catch { }
+
+            var token = newCts.Token;
 
             System.Threading.Tasks.Task.Run(async () =>
             {
@@ -305,24 +318,6 @@ namespace AutoWeighbridgeSystem.Services.RfidDrivers
                         await System.Threading.Tasks.Task.Delay(TimeSpan.FromSeconds(30), token);
                         if (token.IsCancellationRequested || _disposed) break;
 
-                        string? currentConnId;
-                        bool isBusy;
-                        lock (_driverLock)
-                        {
-                            currentConnId = _connId;
-                            // Tuyệt đối KHÔNG gửi CheckConnect khi đang chạy continuous Inventory hoặc đang mở cổng đọc xe
-                            // để tránh xung đột gói tin trên đường truyền RS485 bán song công (Half-Duplex)
-                            isBusy = _isHardwareInventoryActive || _isReading;
-                        }
-
-                        if (string.IsNullOrEmpty(currentConnId)) break;
-
-                        if (isBusy)
-                        {
-                            consecutiveFailures = 0;
-                            continue;
-                        }
-
                         var lastActivity = new DateTime(Interlocked.Read(ref _lastActivityUtcTicks), DateTimeKind.Utc);
                         if ((DateTime.UtcNow - lastActivity).TotalSeconds < 30)
                         {
@@ -330,20 +325,57 @@ namespace AutoWeighbridgeSystem.Services.RfidDrivers
                             continue;
                         }
 
-                        bool alive = RFIDReader.CheckConnect(currentConnId);
+                        // [PLAN-343] Khi Always-Ready không có thẻ đọc trong 30s, chủ động kiểm tra sống/chết an toàn:
+                        // tạm Stop -> CheckConnect -> bật lại GetEPC nếu còn sống.
+                        bool alive = false;
+                        string? checkedConnId = null;
+                        lock (_driverLock)
+                        {
+                            if (string.IsNullOrEmpty(_connId) || _disposed) break;
+                            checkedConnId = _connId;
+                            bool wasInventory = _isHardwareInventoryActive;
+
+                            if (wasInventory)
+                            {
+                                try { RFIDReader._RFIDConfig.Stop(checkedConnId); } catch { }
+                                Thread.Sleep(50);
+                            }
+
+                            alive = RFIDReader.CheckConnect(checkedConnId);
+
+                            if (alive && wasInventory)
+                            {
+                                int epcRes = RFIDReader._Tag6C.GetEPC(checkedConnId, eAntennaNo._1, eReadType.Inventory);
+                                if (epcRes != 0)
+                                {
+                                    Log.Warning("[RFID-Hopeland] Heartbeat bật lại GetEPC thất bại (mã {Code}) tại {ConnId}. Thử lại...", epcRes, checkedConnId);
+                                    try { RFIDReader._RFIDConfig.Stop(checkedConnId); } catch { }
+                                    Thread.Sleep(80);
+                                    epcRes = RFIDReader._Tag6C.GetEPC(checkedConnId, eAntennaNo._1, eReadType.Inventory);
+                                }
+
+                                if (epcRes != 0)
+                                {
+                                    _isHardwareInventoryActive = false;
+                                    alive = false;
+                                }
+                            }
+                        }
+
                         if (alive)
                         {
+                            Interlocked.Exchange(ref _lastActivityUtcTicks, DateTime.UtcNow.Ticks);
                             consecutiveFailures = 0;
                             continue;
                         }
 
                         consecutiveFailures++;
-                        Log.Warning("[RFID-Hopeland] Heartbeat CheckConnect thất bại lần {Count}/3 tại {ConnId}.", consecutiveFailures, currentConnId);
+                        Log.Warning("[RFID-Hopeland] Heartbeat CheckConnect thất bại lần {Count}/3 tại {ConnId}.", consecutiveFailures, checkedConnId);
 
                         // Yêu cầu 3 lần thất bại liên tiếp mới kết luận mất kết nối (tránh ngắt nhầm do nhiễu tức thời)
                         if (consecutiveFailures >= 3)
                         {
-                            Log.Warning("[RFID-Hopeland] ⚠️ Watchdog Heartbeat phát hiện mất kết nối sau 3 lần thử tại {ConnId}. Kích hoạt phục hồi...", currentConnId);
+                            Log.Warning("[RFID-Hopeland] ⚠️ Watchdog Heartbeat phát hiện mất kết nối sau 3 lần thử tại {ConnId}. Kích hoạt phục hồi...", checkedConnId);
                             string? deadConn;
                             lock (_driverLock)
                             {
@@ -354,7 +386,7 @@ namespace AutoWeighbridgeSystem.Services.RfidDrivers
                             }
                             if (!string.IsNullOrEmpty(deadConn))
                             {
-                                try { RFIDReader.CloseConn(deadConn); } catch { }
+                                CloseSdkConnectionWithTimeout(deadConn, stopInventoryFirst: false);
                             }
                             Disconnected?.Invoke();
                             break;
@@ -373,17 +405,42 @@ namespace AutoWeighbridgeSystem.Services.RfidDrivers
         // CLEANUP
         // =========================================================================
 
+        private static void CloseSdkConnectionWithTimeout(string connId, bool stopInventoryFirst, int timeoutMs = 1500)
+        {
+            var closeTask = System.Threading.Tasks.Task.Run(() =>
+            {
+                try
+                {
+                    if (stopInventoryFirst)
+                    {
+                        try { RFIDReader._RFIDConfig.Stop(connId); } catch { }
+                    }
+                    RFIDReader.CloseConn(connId);
+                }
+                catch { }
+            });
+
+            try
+            {
+                if (!closeTask.Wait(timeoutMs))
+                {
+                    Log.Warning("[RFID-Hopeland] Đóng kết nối {ConnId} quá thời gian ({Timeout}ms) — bỏ qua chờ để tránh treo luồng.", connId, timeoutMs);
+                }
+            }
+            catch { }
+        }
+
         private void SafeClose()
         {
             try
             {
-                _heartbeatCts?.Cancel();
-                _heartbeatCts = null;
-
+                CancellationTokenSource? ctsToDispose;
                 string? connToClose;
                 bool wasInventory;
                 lock (_driverLock)
                 {
+                    ctsToDispose = _heartbeatCts;
+                    _heartbeatCts = null;
                     connToClose = _connId;
                     wasInventory = _isHardwareInventoryActive;
                     _connId = null;
@@ -391,14 +448,12 @@ namespace AutoWeighbridgeSystem.Services.RfidDrivers
                     _isReading = false;
                 }
 
+                try { ctsToDispose?.Cancel(); } catch { }
+                try { ctsToDispose?.Dispose(); } catch { }
+
                 if (!string.IsNullOrEmpty(connToClose))
                 {
-                    // Dừng đọc trước khi đóng kết nối nếu phần cứng đang inventory
-                    if (wasInventory)
-                    {
-                        try { RFIDReader._RFIDConfig.Stop(connToClose); } catch { }
-                    }
-                    RFIDReader.CloseConn(connToClose);
+                    CloseSdkConnectionWithTimeout(connToClose, wasInventory);
                     Log.Information("[RFID-Hopeland] Đã đóng kết nối {ConnId}", connToClose);
                 }
             }
